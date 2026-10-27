@@ -25,6 +25,10 @@ proofs reach every replica within 3.4 gossip rounds on average for up to 20 repl
 **Testbed** (`python -m testbed.sweep`, one OS process per node and member, TCP, injected delay/loss/churn):
 strict quorum reads (q = 3) cut acceptance of an equivocated key from 51 % to 14 % on a lossy network.
 
+**Design review** (`tests/test_design_fixes.py`, `bench/design-fixes.md`): freshness check before sealing
+and a storage-node stale-epoch rule; optional anonymous wraps; member KEM key rotation for
+post-compromise security; designated-proposer co-signing; a two-level cost model for large groups.
+
 Network-wide storage, 10,000 × 1 KiB records, replication 5 (`python -m acdht.sim`):
 
 | Readers | Classical per-record (HNDL-exposed) | PQ per-record | **Group epochs** |

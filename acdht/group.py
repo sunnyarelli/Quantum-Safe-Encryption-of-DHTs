@@ -92,9 +92,24 @@ class Agent:
         self._ed = Ed25519PrivateKey.from_private_bytes(hkdf(self.seed, b"ed25519"))
         self._dsa = MLDSA65PrivateKey.from_seed_bytes(hkdf(self.seed, b"ml-dsa-65"))
         self._kem = {s: derive_keypair(s, self.seed) for s in (SUITE_CLASSIC, SUITE_HYBRID)}
+        self._retired: Dict[int, List[KemKeyPair]] = {SUITE_CLASSIC: [], SUITE_HYBRID: []}
 
     def kem(self, suite: int) -> KemKeyPair:
         return self._kem[suite]
+
+    def kems(self, suite: int) -> List[KemKeyPair]:
+        """Current key pair first, then retired ones (still needed to read older epochs)."""
+        return [self._kem[suite], *reversed(self._retired[suite])]
+
+    def rotate_kem(self, suite: int = SUITE_HYBRID) -> "Card":
+        """Replace the KEM key pair with one from fresh randomness, not from the seed.
+
+        Post-compromise security: an attacker who copied this agent's state before the rotation
+        cannot read epochs wrapped to the new key. The new key is not recoverable from the seed
+        alone, so the keystore must back up the rotated key material too."""
+        self._retired[suite].append(self._kem[suite])
+        self._kem[suite] = derive_keypair(suite, os.urandom(32), b"rotated")
+        return self.card
 
     def sign(self, sig_suite: int, msg: bytes) -> bytes:
         m = _SIG_LABEL + bytes([sig_suite]) + msg
@@ -167,12 +182,15 @@ def _wrap(suite: int, pk: bytes, ad: bytes, secret: bytes) -> Tuple[bytes, bytes
     return ct, ChaCha20Poly1305(kek).encrypt(ZERO_NONCE, secret, ad)
 
 
-def _unwrap(kp: KemKeyPair, ct: bytes, ad: bytes, wrapped: bytes) -> bytes:
-    try:
-        kek = hkdf(decap(kp, ct), b"wrap" + h(ad))
-        return ChaCha20Poly1305(kek).decrypt(ZERO_NONCE, wrapped, ad)
-    except (InvalidTag, ValueError) as e:
-        raise GroupError("key unwrap failed") from e
+def _unwrap(kp, ct: bytes, ad: bytes, wrapped: bytes) -> bytes:
+    """`kp` is one key pair or a list to try in order (current key first, then retired keys)."""
+    for k in (kp if isinstance(kp, list) else [kp]):
+        try:
+            kek = hkdf(decap(k, ct), b"wrap" + h(ad))
+            return ChaCha20Poly1305(kek).decrypt(ZERO_NONCE, wrapped, ad)
+        except (InvalidTag, ValueError):
+            continue
+    raise GroupError("key unwrap failed")
 
 
 def _sigs_bytes(sigs) -> bytes:
@@ -363,6 +381,10 @@ class StorageNode:
             raise GroupError("data record refers to an unknown epoch")
         if (rec.group_id, rec.epoch) in self.forks:
             raise GroupError("epoch is forked")
+        if (rec.group_id, rec.epoch + 1) in self.epochs:
+            # Stale-epoch rule: once epoch e+1 exists, new records under e are refused, so a member
+            # kept unaware of a removal cannot keep sealing data the removed member can read.
+            raise GroupError("epoch is superseded; fetch the newest epoch record and seal again")
         self.data.append(rec)
 
 
@@ -393,10 +415,20 @@ class GroupView:
         if rec.epoch - 1 in self.epochs and rec.prev != self.epochs[rec.epoch - 1].hash:
             raise GroupError("epoch chain broken")
         self.epochs[rec.epoch] = rec
+        keys = self.me.kems(rec.suite)
+        mine = [w for w in rec.wraps if w.member_id == self.me.id]
+        if mine:
+            key = _unwrap(keys, mine[0].kem_ct, rec.header() + mine[0].member_id, mine[0].wrapped)
+            self._accept(rec.epoch, key)
+            return None
+        # Anonymous wraps carry no member id: try each one (trial decapsulation).
         for w in rec.wraps:
-            if w.member_id == self.me.id:
-                key = _unwrap(self.me.kem(rec.suite), w.kem_ct, rec.header() + w.member_id, w.wrapped)
-                self._accept(rec.epoch, key)
+            try:
+                key = _unwrap(keys, w.kem_ct, rec.header() + w.member_id, w.wrapped)
+            except GroupError:
+                continue
+            self._accept(rec.epoch, key)
+            break
         return None
 
     def ingest_fork(self, proof: ForkProof) -> FrozenSet[int]:
@@ -410,7 +442,7 @@ class GroupView:
         if rec.group_id != self.group_id or rec.member_id != self.me.id or rec.policy_hash != self.policy.hash:
             raise GroupError("grant not addressed to this member")
         self.policy.authorise(rec.digest(), rec.sigs)
-        blob = _unwrap(self.me.kem(rec.suite), rec.kem_ct, rec.header(), rec.sealed_keys)
+        blob = _unwrap(self.me.kems(rec.suite), rec.kem_ct, rec.header(), rec.sealed_keys)
         for i, e in enumerate(range(rec.first, rec.last + 1)):
             if e not in self.epochs:
                 raise GroupError(f"fetch epoch record {e} before the grant")
@@ -422,6 +454,19 @@ class GroupView:
         if commitment(self.group_id, epoch, key) != self.epochs[epoch].commit:
             raise GroupError(f"epoch {epoch} key does not match its public commitment")
         self.keys[epoch] = key
+
+    def refresh(self, replies: Sequence[Optional[EpochRecord]]) -> bool:
+        """Freshness check before sealing: `replies` holds what q storage nodes returned for the
+        slot of the next epoch (None for "no such record"). Any valid newer record is ingested, so
+        the next seal uses it. Returns True only if all q replies agree that no newer epoch exists.
+
+        Sealing under a superseded epoch would expose the record to members removed in the newer
+        epoch, and the ciphertext reaches every replica it is sent to, including malicious ones,
+        before an honest replica can refuse it. The check must therefore precede sealing."""
+        newer = [r for r in replies if r is not None]
+        for r in newer:
+            self.ingest_epoch(r)
+        return not newer
 
     def seal(self, plaintext: bytes) -> DataRecord:
         e = self.current
@@ -453,11 +498,14 @@ class GroupAdmin:
     admins co-sign (in deployment co-signing is a separate round)."""
 
     def __init__(self, admins, suite: int = SUITE_HYBRID, sig_suite: int = SIG_HYBRID,
-                 threshold: int = 1):
+                 threshold: int = 1, anonymous: bool = False):
+        """anonymous=True: wraps carry a random 32-byte id instead of the member id and are
+        shuffled, so storage nodes learn the group size but not who the members are. Members
+        find their wrap by trial decapsulation (cost linear in N)."""
         admins = list(admins) if isinstance(admins, (list, tuple)) else [admins]
         if not 1 <= threshold <= len(admins):
             raise ValueError("threshold must be between 1 and the number of admins")
-        self.admins, self.suite = admins, suite
+        self.admins, self.suite, self.anonymous = admins, suite, anonymous
         self.policy = PolicyRecord(tuple(a.card for a in admins), threshold, sig_suite, os.urandom(16))
         self.group_id = self.policy.group_id
         self.members: Dict[bytes, Card] = {}
@@ -468,8 +516,8 @@ class GroupAdmin:
         idx = range(self.policy.threshold) if signers is None else signers
         return tuple((i, self.admins[i].sign(self.policy.sig_suite, digest)) for i in idx)
 
-    def build_epoch(self, key: Optional[bytes] = None, wrap_key=None, signers=None) -> EpochRecord:
-        """Build (without publishing) the next epoch. `wrap_key` lets tests model a
+    def propose_epoch(self, key: Optional[bytes] = None, wrap_key=None) -> EpochRecord:
+        """Build the next epoch record without signatures. `wrap_key` lets tests model a
         malicious administrator that wraps different keys for different members."""
         epoch = len(self.records)
         prev = self.records[-1].hash if self.records else b"\0" * 32
@@ -479,10 +527,24 @@ class GroupAdmin:
         wraps = []
         for mid, card in sorted(self.members.items()):
             k = wrap_key(mid) if wrap_key else key
-            ct, wrapped = _wrap(self.suite, card.kem_pks[self.suite], base.header() + mid, k)
-            wraps.append(Wrap(mid, ct, wrapped))
-        rec = replace(base, wraps=tuple(wraps))
+            wid = os.urandom(32) if self.anonymous else mid
+            ct, wrapped = _wrap(self.suite, card.kem_pks[self.suite], base.header() + wid, k)
+            wraps.append(Wrap(wid, ct, wrapped))
+        if self.anonymous:
+            wraps.sort(key=lambda w: w.member_id)               # random ids: order reveals nothing
+        return replace(base, wraps=tuple(wraps))
+
+    def build_epoch(self, key: Optional[bytes] = None, wrap_key=None, signers=None) -> EpochRecord:
+        """Build (without publishing) the next epoch, signed by `signers` (default: the first k)."""
+        rec = self.propose_epoch(key, wrap_key)
         return replace(rec, sigs=self.sign(rec.digest(), signers))
+
+    def update_card(self, card: Card) -> EpochRecord:
+        """A member rotated its KEM key (Agent.rotate_kem): rotate the epoch to the new key."""
+        if card.id not in self.members:
+            raise GroupError("not a member")
+        self.members[card.id] = card
+        return self._new_epoch()
 
     def _new_epoch(self) -> EpochRecord:
         rec = self.build_epoch()
@@ -517,6 +579,46 @@ class GroupAdmin:
         ct, sealed = _wrap(self.suite, card.kem_pks[self.suite], base.header(), keys)
         rec = replace(base, kem_ct=ct, sealed_keys=sealed)
         return replace(rec, sigs=self.sign(rec.digest()))
+
+
+def proposer_for(policy: PolicyRecord, epoch: int, attempt: int = 0) -> int:
+    """Designated proposer of an epoch: administrators take turns, and `attempt` moves on to the
+    next one if the designated proposer is unavailable (agreed out of band, e.g. after a timeout)."""
+    return (epoch + attempt) % len(policy.admins)
+
+
+class AdminSigner:
+    """One administrator's co-signing role, run on that administrator's own device.
+
+    It co-signs an epoch record only if (i) the record is well formed for the policy and extends
+    the epoch chain this administrator knows, (ii) it carries a valid signature of the designated
+    proposer for that epoch, and (iii) this administrator has not already signed a different digest
+    for the same slot. Rule (iii) means an honest administrator never contributes to a fork; with
+    k > n/2 and rule (ii), concurrent proposals by honest administrators cannot both reach k
+    signatures, so a fork proof always names at least 2k - n misbehaving administrators."""
+
+    def __init__(self, me: Agent, index: int, policy: PolicyRecord):
+        self.me, self.index, self.policy = me, index, policy
+        self.signed: Dict[int, bytes] = {}
+        self.chain: Dict[int, bytes] = {}
+
+    def learn(self, rec: EpochRecord):
+        """Record a published, fully signed epoch so later proposals can be checked against it."""
+        _check_epoch_shape(self.policy, rec)
+        self.policy.authorise(rec.digest(), rec.sigs)
+        self.chain[rec.epoch] = rec.hash
+
+    def cosign(self, rec: EpochRecord, attempt: int = 0) -> Tuple[int, bytes]:
+        _check_epoch_shape(self.policy, rec)
+        if rec.epoch > 0 and self.chain.get(rec.epoch - 1) != rec.prev:
+            raise GroupError("proposal does not extend the known epoch chain")
+        lead = proposer_for(self.policy, rec.epoch, attempt)
+        if lead not in self.policy.signers(rec.digest(), [s for s in rec.sigs if s[0] == lead]):
+            raise GroupError("proposal is not signed by the designated proposer")
+        d = rec.digest()
+        if self.signed.setdefault(rec.epoch, d) != d:
+            raise GroupError("already signed a different record for this epoch")
+        return self.index, self.me.sign(self.policy.sig_suite, d)
 
 
 def epoch_record_size(n_members: int, suite: int, sig_suite: int = SIG_HYBRID, signers: int = 1) -> int:

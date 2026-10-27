@@ -18,6 +18,7 @@ STEPS = [
     ("tests", [PY, "-m", "pytest", "-q"], None),
     ("operation costs", [PY, "bench/acdht_bench.py"], "bench/acdht-ops.md"),
     ("storage simulation", [PY, "-m", "acdht.sim"], "bench/acdht-storage.md"),
+    ("design-review countermeasures", [PY, "bench/design_bench.py"], "bench/design-fixes.md"),
     ("harvest model validation", [PY, "-m", "acdht.harvest_mc"], "bench/harvest-mc.md"),
     ("fork detection simulation", [PY, "-m", "acdht.fork_sim"], "bench/fork-sim.md"),
     # captures come from transport-probe/run.sh (Rust, run separately); this step decodes them

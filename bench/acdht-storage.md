@@ -22,3 +22,14 @@
 | 500 | 10000 | *PQ premium over classic-epoch* | +48.5 % | | |
 
 *assuming at least one of X25519 / ML-KEM-768 holds; R = 5, 1024-byte records, 10 epochs, 10 joins
+
+Two-level epochs (cost model; one removal per epoch):
+
+| readers | PQ flat (x R) | PQ two-level (x R) | best classical (x R) | PQ flat premium | PQ two-level premium |
+|---|---|---|---|---|---|
+| 5 | 54.7 MB | 54.9 MB | 54.1 MB | +1.2 % | +1.6 % |
+| 20 | 55.6 MB | 55.3 MB | 54.1 MB | +2.8 % | +2.2 % |
+| 100 | 60.4 MB | 56.5 MB | 54.2 MB | +11.4 % | +4.2 % |
+| 500 | 84.4 MB | 60.5 MB | 54.6 MB | +54.7 % | +10.9 % |
+| 1000 | 114.4 MB | 64.8 MB | 55.0 MB | +108.1 % | +17.8 % |
+| 5000 | 354.4 MB | 93.9 MB | 57.7 MB | +514.6 % | +62.9 % |
