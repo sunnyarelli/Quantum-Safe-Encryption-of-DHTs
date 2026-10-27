@@ -32,7 +32,7 @@ try:
 except ImportError:
     import tomli as tomllib
 
-from pqaudit.scan import _deps, _spec
+from pqaudit.scan import DepSpec, _deps, _forwarded, _spec
 
 UA = {"User-Agent": "pq-readiness-study (sunnyarelli@gmail.com)"}
 API = "https://crates.io/api/v1/crates/iroh/reverse_dependencies?per_page=100&page={}"
@@ -87,7 +87,8 @@ def major(req: str) -> int:
     return int(m.group(1)) if m else 0
 
 
-def classify(crate_dir: Path, req: str) -> str:
+def classify(crate_dir: Path, req: str, all_features: bool = False) -> str:
+    """Effective policy with the crate's default features, or with every crate feature enabled."""
     try:
         manifest = tomllib.loads((crate_dir / "Cargo.toml").read_text(encoding="utf-8"))
     except Exception:
@@ -96,6 +97,10 @@ def classify(crate_dir: Path, req: str) -> str:
     iroh, rustls = deps.get("iroh"), deps.get("rustls")
     if iroh is None or major(req) < 1:
         return "-"
+    # iroh features can also be switched on through the crate's own [features] table
+    fwd = _forwarded(manifest, "iroh")
+    extra = set().union(*fwd.values()) if all_features and fwd else fwd.get("default", set())
+    iroh = DepSpec(iroh.default_features, iroh.features | extra)
     src = "".join(p.read_text(encoding="utf-8", errors="ignore") for p in crate_dir.rglob("*.rs"))
     explicit_pq = bool(EXPLICIT_PQ.search(src)) or "rustls-post-quantum" in deps
     custom_provider = bool(EXPLICIT_PROVIDER.search(src))
@@ -122,9 +127,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cache", type=Path, required=True, help="directory for downloaded data (untrusted)")
     ap.add_argument("--private-out", type=Path, required=True, help="per-crate results (keep private)")
+    ap.add_argument("--offline", action="store_true",
+                    help="reuse the crate list in --private-out and the cache instead of querying crates.io")
     args = ap.parse_args()
-    deps = reverse_deps()
-    results = {}
+    if args.offline:
+        prev = json.loads(args.private_out.read_text(encoding="utf-8"))
+        deps = {c: (r["version"], r["req"]) for c, r in prev.items() if "error" not in r}
+        failed = {c: r for c, r in prev.items() if "error" in r}
+    else:
+        deps, failed = reverse_deps(), {}
+    results = dict(failed)
     for i, (crate, (num, req)) in enumerate(sorted(deps.items())):
         d = args.cache / f"{crate}-{num}"
         if not (d / "Cargo.toml").exists():
@@ -134,7 +146,8 @@ def main():
                 results[crate] = {"version": num, "req": req, "class": "-", "error": str(e)[:80]}
                 continue
             time.sleep(0.2)
-        results[crate] = {"version": num, "req": req, "class": classify(d, req)}
+        results[crate] = {"version": num, "req": req, "class": classify(d, req),
+                          "class_all_features": classify(d, req, all_features=True)}
     args.private_out.write_text(json.dumps(results, indent=1), encoding="utf-8")
 
     counts = Counter(r["class"] for r in results.values())
@@ -145,8 +158,8 @@ def main():
               "E": "no TLS provider selected by the crate (types only / provided elsewhere)",
               "X": "custom provider in code (manual review)", "-": "iroh < 1.0 or unparsable"}
     lines = [f"Reverse dependencies of iroh on crates.io: {len(results)} crates "
-             f"({modern} on iroh >= 1.0; {decided} with a determinable transport policy), "
-             f"snapshot {time.strftime('%Y-%m-%d')}.", "",
+             f"({modern} on iroh >= 1.0; {decided} with a determinable transport policy).",
+             "Crate default features are followed, including iroh features forwarded through `[features]`.", "",
              "| Class | Crates | Share of determinable |", "|---|---|---|"]
     for k in "ABCDEX-":
         share = f"{100 * counts[k] / decided:.1f} %" if k in "ABCD" and decided else "—"
@@ -155,6 +168,8 @@ def main():
     lines.append("")
     lines.append(f"Classical key exchange (B + C + D): {classical} of {decided} determinable crates "
                  f"({100 * classical / max(1, decided):.1f} %).")
+    worst = Counter(r.get("class_all_features", r["class"]) for r in results.values())
+    lines.append(f"With every optional crate feature enabled, class C (silent downgrade) rises to {worst['C']}.")
     (ROOT / "bench" / "ecosystem.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
 

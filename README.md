@@ -14,7 +14,7 @@ quantum computer exists. This project provides:
 
 ## Results
 
-**Ecosystem:** of 176 iroh-based crates on crates.io whose transport policy is determinable,
+**Ecosystem:** of 178 iroh-based crates on crates.io whose transport policy is determinable,
 **98.3 % negotiate classical key exchange only** (`study/ecosystem.py`, aggregates in `bench/ecosystem.md`).
 
 **Fair cost of quantum safety:** compared with the best *classical* epoch design, PQ group epochs cost

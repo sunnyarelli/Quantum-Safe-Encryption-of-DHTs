@@ -85,6 +85,39 @@ def _deps(manifest: dict):
             yield name, raw
 
 
+def _forwarded(manifest: dict, dep: str) -> dict:
+    """Map each crate feature to the `dep` features it enables, following crate features transitively."""
+    table = manifest.get("features", {})
+
+    def walk(feat, seen):
+        out = set()
+        for item in table.get(feat, []):
+            if "/" in item:
+                name, f = item.split("/", 1)
+                if name.rstrip("?") == dep:
+                    out.add(f)
+            elif item in table and item not in seen:
+                out |= walk(item, seen | {item})
+        return out
+
+    return {feat: walk(feat, {feat}) for feat in table}
+
+
+def _iroh_findings(iroh: DepSpec, rel: str, via: str = ""):
+    ring_on = iroh.default_features or IROH_DEFAULT_TLS in iroh.features
+    if IROH_PQ_TLS in iroh.features and ring_on:
+        yield Finding(
+            "PQ001", "high", rel,
+            "iroh requests `tls-aws-lc-rs` but `tls-ring` is also enabled" + via +
+            "; the preset installs ring, so ML-KEM is never offered.",
+            FIX_IROH)
+    elif ring_on and IROH_PQ_TLS not in iroh.features:
+        yield Finding(
+            "PQ002", "medium", rel,
+            "iroh uses only the ring provider" + via + ": transport key exchange is classical (X25519).",
+            FIX_IROH)
+
+
 def find_manifests(root: Path):
     for p in sorted(root.rglob("Cargo.toml")):
         if not SKIP_DIRS.intersection(p.relative_to(root).parts):
@@ -119,18 +152,17 @@ def scan_static(root: Path):
 
         iroh = deps.get("iroh")
         if iroh:
-            ring_on = iroh.default_features or IROH_DEFAULT_TLS in iroh.features
-            if IROH_PQ_TLS in iroh.features and ring_on:
-                findings.append(Finding(
-                    "PQ001", "high", rel,
-                    "iroh requests `tls-aws-lc-rs` but `tls-ring` is also enabled "
-                    "(default features are on); the preset installs ring, so ML-KEM is never offered.",
-                    FIX_IROH))
-            elif ring_on and IROH_PQ_TLS not in iroh.features:
-                findings.append(Finding(
-                    "PQ002", "medium", rel,
-                    "iroh uses only the ring provider: transport key exchange is classical (X25519).",
-                    FIX_IROH))
+            # iroh TLS features can also be switched on from this crate's own [features] table
+            fwd = _forwarded(manifest, "iroh")
+            base = DepSpec(iroh.default_features, iroh.features | fwd.get("default", set()))
+            found = list(_iroh_findings(base, rel))
+            findings += found
+            touching = sorted(f for f, extra in fwd.items() if extra and f != "default")
+            if not found and touching:
+                # worst case: Cargo unifies every feature some dependent may switch on
+                union = base.features.union(*(fwd[f] for f in touching))
+                via = " when crate features " + ", ".join(f"`{f}`" for f in touching) + " are enabled"
+                findings += _iroh_findings(DepSpec(base.default_features, union), rel, via)
 
         rustls = deps.get("rustls")
         if rustls and not rustls.default_features and rustls.features & RUSTLS_AWS \

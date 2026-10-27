@@ -64,3 +64,21 @@ def test_target_specific_and_renamed_dependency(tmp_path):
                'quic = { package = "iroh", version = "1", features = ["tls-aws-lc-rs"] }\n',
                EXPLICIT_SRC)
     assert rules(scan_static(tmp_path)) == ["PQ001"]
+
+
+def test_iroh_features_forwarded_through_crate_features(tmp_path):
+    make_crate(tmp_path,
+               '[features]\nring = ["iroh/tls-ring"]\npq = ["iroh?/tls-aws-lc-rs"]\n\n'
+               '[dependencies]\niroh = { version = "1", default-features = false }\n',
+               IMPLICIT_SRC)
+    found = scan_static(tmp_path)
+    assert rules(found) == ["PQ001", "PQ004"]
+    assert "`pq`, `ring`" in [f for f in found if f.rule == "PQ001"][0].message
+
+
+def test_default_crate_feature_chain_enables_ring(tmp_path):
+    make_crate(tmp_path,
+               '[features]\ndefault = ["net"]\nnet = ["iroh/tls-ring"]\n\n'
+               '[dependencies]\niroh = { version = "1", default-features = false }\n',
+               EXPLICIT_SRC)
+    assert rules(scan_static(tmp_path)) == ["PQ002"]

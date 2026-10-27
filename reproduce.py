@@ -20,6 +20,10 @@ STEPS = [
     ("storage simulation", [PY, "-m", "acdht.sim"], "bench/acdht-storage.md"),
     ("harvest model validation", [PY, "-m", "acdht.harvest_mc"], "bench/harvest-mc.md"),
     ("fork detection simulation", [PY, "-m", "acdht.fork_sim"], "bench/fork-sim.md"),
+    # captures come from transport-probe/run.sh (Rust, run separately); this step decodes them
+    ("handshake capture analysis", [PY, "transport-probe/analyse.py",
+                                    *map(str, sorted((ROOT / "transport-probe" / "captures").glob("*.txt")))],
+     "bench/transport-probe.md"),
     ("figures and drawings", [PY, "paper/figures/make_figures.py"], "bench/figures.md"),
     ("paper structure check", [PY, "paper/check_tex.py"], None),
     ("paper numbers check", [PY, "paper/check_numbers.py"], None),
