@@ -19,33 +19,27 @@ def timed(fn, reps):
 
 
 def main():
-    print(f"<!-- {platform.processor()}, Python {platform.python_version()}; median ms -->")
-    print("| members | named wrap: verify + unwrap | anonymous wrap: verify + trial unwrap (mean position) "
-          "| anonymous, worst case (last wrap) |")
-    print("|---|---|---|---|")
+    # Named and anonymous ingests are interleaved on the same random members, so both see the same
+    # machine load; the ratio and the extra cost per wrap tried are the robust results.
+    import random
+    print(f"<!-- {platform.processor()}, Python {platform.python_version()}; median ms; "
+          "named and anonymous interleaved over random members (random wrap positions) -->")
+    print("| members | named wrap: verify + unwrap | anonymous wrap: verify + trial unwrap "
+          "| ratio | extra per wrap tried |")
+    print("|---|---|---|---|---|")
+    rng = random.Random(1)
     for n in (10, 100, 1000):
-        reps = 20 if n < 1000 else 5
         members = [Agent() for _ in range(n - 1)]
-        rows = []
-        for anon in (False, True):
-            ga = GroupAdmin(Agent(), anonymous=anon)
-            e0 = ga.create([m.card for m in members])
-            order = {w.member_id: i for i, w in enumerate(e0.wraps)}
-            if not anon:
-                rows.append(timed(lambda: GroupView(members[0], ga.policy).ingest_epoch(e0), reps))
-                continue
-            # find which members sit in the middle and at the end of the shuffled wrap list
-            pos = {}
-            for m in members:
-                v = GroupView(m, ga.policy, anonymous=True)
-                t = time.perf_counter()
-                v.ingest_epoch(e0)
-                pos[m] = time.perf_counter() - t
-            ranked = sorted(members, key=lambda m: pos[m])
-            mid, last = ranked[len(ranked) // 2], ranked[-1]
-            rows.append(timed(lambda: GroupView(mid, ga.policy, anonymous=True).ingest_epoch(e0), reps))
-            rows.append(timed(lambda: GroupView(last, ga.policy, anonymous=True).ingest_epoch(e0), reps))
-        print(f"| {n} | {rows[0]:.2f} | {rows[1]:.2f} | {rows[2]:.2f} |")
+        named, anon = GroupAdmin(Agent()), GroupAdmin(Agent(), anonymous=True)
+        e_named = named.create([m.card for m in members])
+        e_anon = anon.create([m.card for m in members])
+        tn, ta = [], []
+        for _ in range(21 if n < 1000 else 9):
+            m = rng.choice(members)
+            tn.append(timed(lambda: GroupView(m, named.policy).ingest_epoch(e_named), 1))
+            ta.append(timed(lambda: GroupView(m, anon.policy, anonymous=True).ingest_epoch(e_anon), 1))
+        mn, ma = statistics.median(tn), statistics.median(ta)
+        print(f"| {n} | {mn:.2f} | {ma:.2f} | {ma / mn:.1f}x | {(ma - mn) / (n / 2):.3f} ms |")
 
     print("\n| operation | time (ms) | extra bytes |")
     print("|---|---|---|")
