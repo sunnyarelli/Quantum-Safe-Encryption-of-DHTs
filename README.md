@@ -20,8 +20,10 @@ quantum computer exists. This project provides:
 **Fair cost of quantum safety:** compared with the best *classical* epoch design, PQ group epochs cost
 +2.7 % storage at 20 readers and +10.7 % at 100 (+48.5 % at 500).
 
-**Fork detection** (`python -m acdht.fork_sim`, real signed records): proofs reach every replica within
-3.5 gossip rounds, and with quorum reads (q = 3) no member accepts an equivocated key under an even split.
+**Fork detection** (`python -m acdht.fork_sim --large`, real signed records, 100 members, 100 runs per row):
+proofs reach every replica within 3.4 gossip rounds on average for up to 20 replicas (4.2 at 50).
+**Testbed** (`python -m testbed.sweep`, one OS process per node and member, TCP, injected delay/loss/churn):
+strict quorum reads (q = 3) cut acceptance of an equivocated key from 51 % to 14 % on a lossy network.
 
 Network-wide storage, 10,000 × 1 KiB records, replication 5 (`python -m acdht.sim`):
 

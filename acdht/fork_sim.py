@@ -98,7 +98,56 @@ def sweep(trials=10):
     return rows
 
 
+def _one(args):
+    replicas, b_fraction, quorum, members, seed = args
+    return run(replicas=replicas, b_fraction=b_fraction, seed=seed, quorum=quorum, members=members)
+
+
+def _summary(xs):
+    """Mean, 95% confidence half-width (normal approximation), 95th percentile and maximum."""
+    xs = sorted(xs)
+    mean = statistics.mean(xs)
+    half = 1.96 * statistics.stdev(xs) / len(xs) ** 0.5 if len(xs) > 1 else 0.0
+    p95 = xs[min(len(xs) - 1, int(0.95 * len(xs)))]
+    return mean, half, p95, xs[-1]
+
+
+def large_sweep(trials=100, members=100, workers=None):
+    """Larger sweep with confidence intervals; runs that never converge are counted, not averaged."""
+    from concurrent.futures import ProcessPoolExecutor
+    cases = [(R, b, label, q) for R in (5, 10, 20, 50)
+             for b, label in ((0.5, "even split"), (1 / R, "one replica")) for q in (1, 3)]
+    jobs = [(R, b, q, members, s) for R, b, _, q in cases for s in range(trials)]
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        results = list(ex.map(_one, jobs, chunksize=4))
+    rows = []
+    for k, (R, _, label, q) in enumerate(cases):
+        runs = results[k * trials:(k + 1) * trials]
+        proof = [x.replicas_all_proof for x in runs if x.replicas_all_proof is not None]
+        revoke = [x.members_all_revoked for x in runs if x.members_all_revoked is not None]
+        stuck = trials - min(len(proof), len(revoke))
+        rows.append((R, label, q, _summary(proof), _summary([x.accepted_fraction for x in runs]),
+                     _summary(revoke), stuck))
+    return rows
+
+
+def _print_large(trials, members):
+    print(f"<!-- {trials} runs per row, {members} members, poll every 3 rounds; "
+          "mean ± 95% CI, then 95th percentile / maximum -->")
+    print("| replicas | split | quorum read | rounds until all replicas hold proof "
+          "| members that accepted forked key | rounds until all members revoked | runs not converged |")
+    print("|---|---|---|---|---|---|---|")
+    for R, label, q, (pm, ph, pp, px), (am, ah, ap, ax), (rm, rh, rp, rx), stuck in large_sweep(trials, members):
+        print(f"| {R} | {label} | {q} | {pm:.2f} ± {ph:.2f} ({pp} / {px}) "
+              f"| {100 * am:.1f} ± {100 * ah:.1f} % ({100 * ap:.0f} / {100 * ax:.0f} %) "
+              f"| {rm:.2f} ± {rh:.2f} ({rp} / {rx}) | {stuck} |")
+
+
 if __name__ == "__main__":
+    import sys
+    if "--large" in sys.argv:
+        _print_large(trials=100, members=100)
+        raise SystemExit
     print("| replicas | split | quorum read | rounds until all replicas hold proof "
           "| members that accepted forked key | rounds until all members revoked |")
     print("|---|---|---|---|---|---|")

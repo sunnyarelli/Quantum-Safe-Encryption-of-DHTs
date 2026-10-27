@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PY = sys.executable
-ENV = {**os.environ, "PYTHONPATH": str(ROOT)}
+ENV = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8"}
 
 STEPS = [
     ("tests", [PY, "-m", "pytest", "-q"], None),
@@ -25,15 +25,22 @@ STEPS = [
                                     *map(str, sorted((ROOT / "transport-probe" / "captures").glob("*.txt")))],
      "bench/transport-probe.md"),
     ("figures and drawings", [PY, "paper/figures/make_figures.py"], "bench/figures.md"),
+    # slow steps (about 25 and 40 minutes): run with --full
+    ("fork detection, 100 members x 100 runs", [PY, "-m", "acdht.fork_sim", "--large"], "bench/fork-sim-large.md", "full"),
+    ("multi-process testbed", [PY, "-m", "testbed.sweep", "5"], "bench/testbed.md", "full"),
     ("paper structure check", [PY, "paper/check_tex.py"], None),
     ("paper numbers check", [PY, "paper/check_numbers.py"], None),
 ]
 
 
 def main() -> int:
-    for name, cmd, out in STEPS:
+    full = "--full" in sys.argv
+    for name, cmd, out, *flags in STEPS:
+        if "full" in flags and not full:
+            print(f"== {name} (skipped; use --full)")
+            continue
         print(f"== {name}", flush=True)
-        res = subprocess.run(cmd, cwd=ROOT, env=ENV, capture_output=True, text=True)
+        res = subprocess.run(cmd, cwd=ROOT, env=ENV, capture_output=True, text=True, encoding="utf-8")
         print(res.stdout[-2000:])
         if res.returncode != 0:
             print(res.stderr[-2000:], file=sys.stderr)
