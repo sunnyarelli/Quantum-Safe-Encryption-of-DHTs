@@ -346,6 +346,18 @@ class StorageNode:
         self.forks[slot] = proof
         return proof
 
+    def put_fork(self, proof: ForkProof) -> bool:
+        """Accept a fork proof gossiped by a peer. Returns True if it was new."""
+        group_id, epoch = proof.slot()
+        policy = self.policies.get(group_id)
+        if policy is None:
+            raise GroupError("unknown group")
+        proof.verify(policy)
+        if (group_id, epoch) in self.forks:
+            return False
+        self.forks[(group_id, epoch)] = proof
+        return True
+
     def put_data(self, rec: DataRecord):
         if (rec.group_id, rec.epoch) not in self.epochs:
             raise GroupError("data record refers to an unknown epoch")

@@ -19,6 +19,7 @@ STEPS = [
     ("operation costs", [PY, "bench/acdht_bench.py"], "bench/acdht-ops.md"),
     ("storage simulation", [PY, "-m", "acdht.sim"], "bench/acdht-storage.md"),
     ("harvest model validation", [PY, "-m", "acdht.harvest_mc"], "bench/harvest-mc.md"),
+    ("fork detection simulation", [PY, "-m", "acdht.fork_sim"], "bench/fork-sim.md"),
     ("figures and drawings", [PY, "paper/figures/make_figures.py"], "bench/figures.md"),
     ("paper structure check", [PY, "paper/check_tex.py"], None),
 ]

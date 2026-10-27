@@ -261,3 +261,5 @@ def test_epoch_scheme_beats_per_record_pq():
     s = Scenario(readers=20, records=10_000)
     assert s.pq_epoch() < s.pq_per_record() / 10
     assert s.pq_epoch() < s.classic_per_record()
+    assert s.classic_epoch() < s.pq_epoch()           # fair baseline: PQ does cost something
+    assert s.pq_premium() < 0.05                      # ...but under 5 % at 20 readers

@@ -14,6 +14,15 @@ quantum computer exists. This project provides:
 
 ## Results
 
+**Ecosystem:** of 176 iroh-based crates on crates.io whose transport policy is determinable,
+**98.3 % negotiate classical key exchange only** (`study/ecosystem.py`, aggregates in `bench/ecosystem.md`).
+
+**Fair cost of quantum safety:** compared with the best *classical* epoch design, PQ group epochs cost
++2.7 % storage at 20 readers and +10.7 % at 100 (+48.5 % at 500).
+
+**Fork detection** (`python -m acdht.fork_sim`, real signed records): proofs reach every replica within
+3.5 gossip rounds, and with quorum reads (q = 3) no member accepts an equivocated key under an even split.
+
 Network-wide storage, 10,000 × 1 KiB records, replication 5 (`python -m acdht.sim`):
 
 | Readers | Classical per-record (HNDL-exposed) | PQ per-record | **Group epochs** |
