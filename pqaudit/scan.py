@@ -1,0 +1,185 @@
+"""Detect Cargo configurations that silently disable post-quantum key exchange.
+
+Background: rustls only offers the hybrid X25519MLKEM768 group through its
+aws-lc-rs provider. iroh's default features include `tls-ring`, and its
+`Minimal`/`N0` presets install ring whenever `tls-ring` is enabled, even when
+`tls-aws-lc-rs` is enabled too. Cargo features are additive, so a crate that
+asks for `tls-aws-lc-rs` without disabling iroh's defaults still ends up on
+ring, which has no ML-KEM. Nothing warns about this.
+
+Static checks read manifests. If `cargo` is available, `--resolve` confirms
+the feature set Cargo actually resolved for each package.
+"""
+import json
+import re
+import shutil
+import subprocess
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+try:
+    import tomllib
+except ImportError:  # Python < 3.11
+    import tomli as tomllib
+
+SKIP_DIRS = {"target", ".git", "node_modules", ".venv"}
+DEP_TABLES = ("dependencies", "build-dependencies")
+IROH_DEFAULT_TLS = "tls-ring"
+IROH_PQ_TLS = "tls-aws-lc-rs"
+RUSTLS_AWS = {"aws_lc_rs", "aws-lc-rs"}
+RUSTLS_PREFER_PQ = "prefer-post-quantum"
+
+FIX_IROH = """\
+iroh = { version = "1", default-features = false, features = ["tls-aws-lc-rs"] }  # re-add other defaults you need
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
+
+let mut p = rustls::crypto::aws_lc_rs::default_provider();
+p.kx_groups = vec![kx_group::X25519MLKEM768, kx_group::X25519];  // hybrid first, classical fallback
+let ep = Endpoint::builder(preset).crypto_provider(Arc::new(p)).bind().await?;"""
+
+FIX_RUSTLS = 'rustls = { ..., features = ["aws_lc_rs", "prefer-post-quantum"] }'
+
+FIX_PROVIDER = "Set the provider explicitly (`.crypto_provider(...)` / `builder_with_provider(...)`) " \
+               "and check the negotiated key-exchange group at handshake time."
+
+
+@dataclass
+class Finding:
+    rule: str
+    severity: str  # high | medium | info
+    manifest: str
+    message: str
+    fix: str
+
+
+@dataclass
+class DepSpec:
+    default_features: bool
+    features: set
+
+
+def _load(path: Path) -> dict:
+    with open(path, "rb") as f:
+        return tomllib.load(f)
+
+
+def _spec(raw, workspace_deps: dict, name: str) -> DepSpec:
+    if isinstance(raw, str):
+        return DepSpec(True, set())
+    features = set(raw.get("features", []))
+    if raw.get("workspace"):
+        base = _spec(workspace_deps.get(name, "*"), {}, name)
+        # A member cannot re-disable defaults the workspace left on.
+        return DepSpec(base.default_features, base.features | features)
+    default = raw.get("default-features", raw.get("default_features", True))
+    return DepSpec(bool(default), features)
+
+
+def _deps(manifest: dict):
+    tables = [manifest.get(t, {}) for t in DEP_TABLES]
+    for target in manifest.get("target", {}).values():
+        tables += [target.get(t, {}) for t in DEP_TABLES]
+    for table in tables:
+        for key, raw in table.items():
+            name = raw.get("package", key) if isinstance(raw, dict) else key
+            yield name, raw
+
+
+def find_manifests(root: Path):
+    for p in sorted(root.rglob("Cargo.toml")):
+        if not SKIP_DIRS.intersection(p.relative_to(root).parts):
+            yield p
+
+
+def _rust_sources(crate_dir: Path):
+    for p in crate_dir.rglob("*.rs"):
+        rel = p.relative_to(crate_dir).parts
+        if not SKIP_DIRS.intersection(rel):
+            yield p
+
+
+_IMPLICIT = re.compile(r"\bEndpoint::builder\s*\(|\bClientConfig::builder\s*\(\s*\)|\bServerConfig::builder\s*\(\s*\)")
+_EXPLICIT = re.compile(r"\.crypto_provider\s*\(|builder_with_provider\s*\(")
+
+
+def scan_static(root: Path):
+    root = Path(root)
+    findings = []
+    workspace_deps = {}
+    root_manifest = root / "Cargo.toml"
+    if root_manifest.exists():
+        workspace_deps = _load(root_manifest).get("workspace", {}).get("dependencies", {})
+
+    for mpath in find_manifests(root):
+        manifest = _load(mpath)
+        if "package" not in manifest:
+            continue
+        rel = str(mpath.relative_to(root)).replace("\\", "/")
+        deps = {n: _spec(raw, workspace_deps, n) for n, raw in _deps(manifest)}
+
+        iroh = deps.get("iroh")
+        if iroh:
+            ring_on = iroh.default_features or IROH_DEFAULT_TLS in iroh.features
+            if IROH_PQ_TLS in iroh.features and ring_on:
+                findings.append(Finding(
+                    "PQ001", "high", rel,
+                    "iroh requests `tls-aws-lc-rs` but `tls-ring` is also enabled "
+                    "(default features are on); the preset installs ring, so ML-KEM is never offered.",
+                    FIX_IROH))
+            elif ring_on and IROH_PQ_TLS not in iroh.features:
+                findings.append(Finding(
+                    "PQ002", "medium", rel,
+                    "iroh uses only the ring provider: transport key exchange is classical (X25519).",
+                    FIX_IROH))
+
+        rustls = deps.get("rustls")
+        if rustls and not rustls.default_features and rustls.features & RUSTLS_AWS \
+                and RUSTLS_PREFER_PQ not in rustls.features:
+            findings.append(Finding(
+                "PQ003", "medium", rel,
+                "rustls uses aws-lc-rs without `prefer-post-quantum`: ML-KEM is offered after X25519, "
+                "so most handshakes stay classical.",
+                FIX_RUSTLS))
+
+        if iroh or rustls:
+            implicit = explicit = False
+            for src in _rust_sources(mpath.parent):
+                text = src.read_text(encoding="utf-8", errors="ignore")
+                implicit = implicit or bool(_IMPLICIT.search(text))
+                explicit = explicit or bool(_EXPLICIT.search(text))
+            if implicit and not explicit:
+                findings.append(Finding(
+                    "PQ004", "info", rel,
+                    "TLS/QUIC endpoints are built without an explicit crypto provider; "
+                    "the key-exchange policy depends on which Cargo features happen to unify.",
+                    FIX_PROVIDER))
+    return findings
+
+
+def scan_resolved(root: Path, cargo: str = None):
+    """Authoritative check of resolved features via `cargo metadata`."""
+    cargo = cargo or shutil.which("cargo")
+    if not cargo:
+        return None
+    out = subprocess.run([cargo, "metadata", "--format-version", "1", "--locked"],
+                         cwd=root, capture_output=True, text=True, check=True).stdout
+    meta = json.loads(out)
+    names = {p["id"]: (p["name"], p["version"]) for p in meta["packages"]}
+    findings = []
+    for node in meta["resolve"]["nodes"]:
+        name, version = names[node["id"]]
+        feats = set(node.get("features", []))
+        if name == "iroh" and IROH_DEFAULT_TLS in feats:
+            sev, rule = ("high", "PQ001R") if IROH_PQ_TLS in feats else ("medium", "PQ002R")
+            findings.append(Finding(rule, sev, f"{name} {version} (resolved)",
+                                    f"resolved iroh features include `tls-ring`: {sorted(feats)}",
+                                    FIX_IROH))
+        if name == "rustls" and feats & RUSTLS_AWS and RUSTLS_PREFER_PQ not in feats:
+            findings.append(Finding("PQ003R", "medium", f"{name} {version} (resolved)",
+                                    "resolved rustls has aws-lc-rs without `prefer-post-quantum`",
+                                    FIX_RUSTLS))
+    return findings
+
+
+def to_json(findings) -> str:
+    return json.dumps([asdict(f) for f in findings], indent=2)

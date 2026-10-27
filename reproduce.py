@@ -1,0 +1,42 @@
+"""Reproduce every number, table and figure in the evaluation.
+
+    python reproduce.py
+
+Runs the test suite, the native benchmarks, the storage simulation, the Monte
+Carlo harvest validation and the figure generator, writing results to bench/.
+"""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+PY = sys.executable
+ENV = {**os.environ, "PYTHONPATH": str(ROOT)}
+
+STEPS = [
+    ("tests", [PY, "-m", "pytest", "-q"], None),
+    ("operation costs", [PY, "bench/acdht_bench.py"], "bench/acdht-ops.md"),
+    ("storage simulation", [PY, "-m", "acdht.sim"], "bench/acdht-storage.md"),
+    ("harvest model validation", [PY, "-m", "acdht.harvest_mc"], "bench/harvest-mc.md"),
+    ("figures and drawings", [PY, "paper/figures/make_figures.py"], "bench/figures.md"),
+    ("paper structure check", [PY, "paper/check_tex.py"], None),
+]
+
+
+def main() -> int:
+    for name, cmd, out in STEPS:
+        print(f"== {name}", flush=True)
+        res = subprocess.run(cmd, cwd=ROOT, env=ENV, capture_output=True, text=True)
+        print(res.stdout[-2000:])
+        if res.returncode != 0:
+            print(res.stderr[-2000:], file=sys.stderr)
+            return res.returncode
+        if out:
+            (ROOT / out).write_text(res.stdout, encoding="utf-8")
+    print("all steps completed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

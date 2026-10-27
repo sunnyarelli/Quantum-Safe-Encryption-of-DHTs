@@ -1,0 +1,8 @@
+cryptography==50.0.2
+hypothesis==6.141.1
+kyber-py==1.2.0
+matplotlib==3.9.4
+numpy==2.0.2
+pytest==8.4.2
+python-docx==1.2.0
+tomli==2.5.0

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "acdht-pq"
+version = "0.1.0"
+description = "Quantum-safe state encryption for agent-centric DHT networks (research prototype)"
+readme = "README.md"
+requires-python = ">=3.9"
+authors = [{ name = "Sunny Goud Arelli", email = "sunnyarelli@gmail.com" }]
+dependencies = ["cryptography>=50", "kyber-py>=1.2", "tomli>=2; python_version < '3.11'"]
+
+[project.optional-dependencies]
+dev = ["pytest", "hypothesis", "matplotlib", "python-docx"]
+
+[project.scripts]
+pqaudit = "pqaudit.__main__:main"
+
+[tool.setuptools]
+packages = ["acdht", "pqaudit", "amx"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

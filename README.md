@@ -1,0 +1,56 @@
+# Quantum-Safe State Encryption for Agent-Centric DHT Networks
+
+
+Agent-centric peer-to-peer networks replicate every published record to the
+peers nearest its DHT address and can never recall it. Group-shared state sealed with
+X25519 is therefore harvestable by anyone who runs a node, and decryptable once a
+quantum computer exists. This project provides:
+
+| Package | What it does |
+|---|---|
+| `acdht/` | **Group-epoch sealing** on native ML-KEM-768 / ML-DSA-65. Hybrid X25519+ML-KEM suite with keys derived from the agent seed (cross-checked against an independent FIPS 203 implementation); self-certifying group policy (k-of-n admins); one hash-chained epoch record per membership change with hybrid Ed25519+ML-DSA signatures; per-record keys *derived*, not stored (fixed 56 B overhead); replicated key commitments that catch inconsistent keys; storage-node validation with compact **fork proofs**; history grants sized by epochs, not records; classical→hybrid migration; harvest-exposure planner (`exposure.py`) validated by Monte Carlo (`harvest_mc.py`); storage simulator (`sim.py`). |
+| `pqaudit/` | Static analyser for Cargo projects that **silently fall back to classical key exchange** (iroh/rustls provider precedence under additive feature unification). Rules PQ001–PQ004; `--resolve` confirms against `cargo metadata`; exits 1 on high findings for CI. |
+| `amx/` | Supporting component: 1-RTT hybrid KEM-authenticated handshake for agent links, plus state capsules. |
+
+## Results
+
+Network-wide storage, 10,000 × 1 KiB records, replication 5 (`python -m acdht.sim`):
+
+| Readers | Classical per-record (HNDL-exposed) | PQ per-record | **Group epochs** |
+|---|---|---|---|
+| 20 | 165 MB | 1,253 MB | **55.6 MB** |
+| 100 | 613 MB | 6,053 MB | **60.4 MB** |
+| 500 | 2,853 MB | 30,053 MB | **84.4 MB** |
+
+(Group epochs include post-quantum signatures on key distribution.) Native costs: seal/open a
+1 KiB record in about 15 µs; a 1,000-member epoch is created in 0.2 s and validated by a storage node in 11 ms.
+
+Migration (synthetic 200-epoch legacy corpus): with a 10 % re-encryption budget, exposure-ordered
+planning removes **37.9 %** of modelled harvest exposure, against 11.5 % / 7.0 % / 8.4 % for
+oldest-first / largest-first / random. The closed-form harvest model matches a DHT simulation to within
+3.1 percentage points.
+
+Reproduce everything: `python reproduce.py` (pinned versions in `requirements-lock.txt`).
+
+## Layout
+
+```
+acdht/  pqaudit/  amx/      code
+tests/                      46 tests (pytest + hypothesis property tests)
+bench/                      benchmarks and generated results (*.md)
+```
+
+## Run
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m acdht.sim
+.\.venv\Scripts\python.exe -m pqaudit path\to\cargo\workspace
+```
+
+## Caveats
+
+Research prototype; not independently audited. Python cannot reliably zeroise memory. Agent
+identities and record authorship still use Ed25519 (epoch and grant records use hybrid signatures).

@@ -1,0 +1,516 @@
+"""Group-epoch sealing for immutable, replicated DHT records.
+
+Records on an agent-centric DHT are copied to R peers and can never be
+recalled. Sealing each record to each reader with a post-quantum KEM costs
+N x ~1.2 KB per record, replicated R times. This module seals at three levels:
+
+  PolicyRecord  fixes the administrator set, threshold k and signature suite.
+                The group id is a hash of it, so the id itself certifies who
+                may administer the group.
+  EpochRecord   one per membership change. Wraps a fresh 32-byte epoch key to
+                each member (hybrid KEM) and carries a public commitment
+                H(epoch key). It is chained to the previous epoch and signed by
+                at least k administrators.
+  DataRecord    one per payload. The record key is *derived* from the epoch key
+                and the record's own nonce, so no key material is stored per
+                record; overhead is a fixed 56 bytes.
+  GrantRecord   gives a new member access to past epochs with ONE KEM
+                ciphertext plus 32 bytes per epoch, independent of how many
+                records those epochs hold.
+
+Consistency: DHT records are content-addressed and replicated, so every member
+sees the same signed commitment and checks its unwrapped key against it.
+Storage nodes accept one epoch record per (group, epoch) slot. A second,
+validly signed record for the same slot yields a compact, transferable
+ForkProof that names the administrators who signed both.
+
+Authentication: with SIG_HYBRID every epoch and grant record carries
+Ed25519 + ML-DSA-65 signatures. That is paid once per epoch, not per record.
+
+Limits: removing a member rotates the epoch for future records only.
+Records already replicated stay readable to anyone who held the old epoch key.
+"""
+import hashlib
+import os
+import struct
+from dataclasses import dataclass, replace
+from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
+
+from cryptography.exceptions import InvalidSignature, InvalidTag
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey, MLDSA65PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+
+from .suite import CT_LEN, SUITE_CLASSIC, SUITE_HYBRID, KemKeyPair, decap, derive_keypair, encap, hkdf
+
+ZERO_NONCE = b"\0" * 12
+TAG = 16
+SIG_CLASSIC = 0x01  # Ed25519
+SIG_HYBRID = 0x02   # Ed25519 + ML-DSA-65; valid only if both verify
+SIG_LEN = {SIG_CLASSIC: 64, SIG_HYBRID: 64 + 3309}
+_RAW = (serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+_SIG_LABEL = b"ACDHT-sig-v1"
+
+
+class GroupError(Exception):
+    pass
+
+
+def h(*parts: bytes) -> bytes:
+    m = hashlib.sha3_256()
+    for p in parts:
+        m.update(struct.pack(">I", len(p)) + p)
+    return m.digest()
+
+
+def commitment(group_id: bytes, epoch: int, key: bytes) -> bytes:
+    return h(b"epoch-commit", group_id, struct.pack(">I", epoch), key)
+
+
+# ---------------------------------------------------------------- identities
+
+@dataclass(frozen=True)
+class Card:
+    """What other agents know about an agent (published once, cached)."""
+    sign_pk: bytes
+    dsa_pk: bytes
+    kem_pks: Dict[int, bytes]
+
+    @property
+    def id(self) -> bytes:
+        return h(b"agent", self.sign_pk, self.dsa_pk)
+
+    def to_bytes(self) -> bytes:
+        return self.sign_pk + self.dsa_pk + b"".join(
+            bytes([s]) + struct.pack(">H", len(pk)) + pk for s, pk in sorted(self.kem_pks.items()))
+
+
+class Agent:
+    def __init__(self, seed: Optional[bytes] = None):
+        self.seed = seed or os.urandom(32)
+        self._ed = Ed25519PrivateKey.from_private_bytes(hkdf(self.seed, b"ed25519"))
+        self._dsa = MLDSA65PrivateKey.from_seed_bytes(hkdf(self.seed, b"ml-dsa-65"))
+        self._kem = {s: derive_keypair(s, self.seed) for s in (SUITE_CLASSIC, SUITE_HYBRID)}
+
+    def kem(self, suite: int) -> KemKeyPair:
+        return self._kem[suite]
+
+    def sign(self, sig_suite: int, msg: bytes) -> bytes:
+        m = _SIG_LABEL + bytes([sig_suite]) + msg
+        sig = self._ed.sign(m)
+        if sig_suite == SIG_HYBRID:
+            sig += self._dsa.sign(m)
+        return sig
+
+    @property
+    def card(self) -> Card:
+        return Card(self._ed.public_key().public_bytes(*_RAW),
+                    self._dsa.public_key().public_bytes_raw(),
+                    {s: kp.pk for s, kp in self._kem.items()})
+
+    @property
+    def id(self) -> bytes:
+        return self.card.id
+
+
+def verify_sig(card: Card, sig_suite: int, msg: bytes, sig: bytes) -> bool:
+    if len(sig) != SIG_LEN[sig_suite]:
+        return False
+    m = _SIG_LABEL + bytes([sig_suite]) + msg
+    try:
+        Ed25519PublicKey.from_public_bytes(card.sign_pk).verify(sig[:64], m)
+        if sig_suite == SIG_HYBRID:
+            MLDSA65PublicKey.from_public_bytes(card.dsa_pk).verify(sig[64:], m)
+    except InvalidSignature:
+        return False
+    return True
+
+
+# ---------------------------------------------------------------- policy
+
+@dataclass(frozen=True)
+class PolicyRecord:
+    admins: Tuple[Card, ...]
+    threshold: int
+    sig_suite: int
+    nonce: bytes
+
+    def to_bytes(self) -> bytes:
+        return (b"ACP1" + struct.pack(">BBB", len(self.admins), self.threshold, self.sig_suite)
+                + self.nonce + b"".join(struct.pack(">I", len(c.to_bytes())) + c.to_bytes()
+                                        for c in self.admins))
+
+    @property
+    def hash(self) -> bytes:
+        return h(self.to_bytes())
+
+    @property
+    def group_id(self) -> bytes:
+        return h(b"group", self.to_bytes())[:16]
+
+    def signers(self, msg: bytes, sigs: Sequence[Tuple[int, bytes]]) -> FrozenSet[int]:
+        """Indices of administrators whose signature over msg verifies."""
+        return frozenset(i for i, s in sigs
+                         if 0 <= i < len(self.admins) and verify_sig(self.admins[i], self.sig_suite, msg, s))
+
+    def authorise(self, msg: bytes, sigs: Sequence[Tuple[int, bytes]]) -> FrozenSet[int]:
+        ok = self.signers(msg, sigs)
+        if len(ok) < self.threshold:
+            raise GroupError(f"only {len(ok)} of {self.threshold} required administrator signatures verify")
+        return ok
+
+
+def _wrap(suite: int, pk: bytes, ad: bytes, secret: bytes) -> Tuple[bytes, bytes]:
+    ss, ct = encap(suite, pk)
+    kek = hkdf(ss, b"wrap" + h(ad))
+    return ct, ChaCha20Poly1305(kek).encrypt(ZERO_NONCE, secret, ad)
+
+
+def _unwrap(kp: KemKeyPair, ct: bytes, ad: bytes, wrapped: bytes) -> bytes:
+    try:
+        kek = hkdf(decap(kp, ct), b"wrap" + h(ad))
+        return ChaCha20Poly1305(kek).decrypt(ZERO_NONCE, wrapped, ad)
+    except (InvalidTag, ValueError) as e:
+        raise GroupError("key unwrap failed") from e
+
+
+def _sigs_bytes(sigs) -> bytes:
+    return bytes([len(sigs)]) + b"".join(bytes([i]) + s for i, s in sigs)
+
+
+# ---------------------------------------------------------------- records
+
+@dataclass(frozen=True)
+class Wrap:
+    member_id: bytes
+    kem_ct: bytes
+    wrapped: bytes  # epoch key (32) + tag
+
+
+@dataclass(frozen=True)
+class EpochRecord:
+    group_id: bytes
+    epoch: int
+    suite: int
+    sig_suite: int
+    policy_hash: bytes
+    prev: bytes
+    commit: bytes
+    wraps: Tuple[Wrap, ...]
+    sigs: Tuple[Tuple[int, bytes], ...] = ()
+
+    def header(self) -> bytes:
+        return (b"ACE2" + self.group_id + struct.pack(">IBB", self.epoch, self.suite, self.sig_suite)
+                + self.policy_hash + self.prev + self.commit)
+
+    def wraps_bytes(self) -> bytes:
+        return b"".join(w.member_id + w.kem_ct + w.wrapped for w in self.wraps)
+
+    def digest(self) -> bytes:
+        """What administrators sign. Covers the wraps via their hash, so a fork
+        proof needs only headers, two hashes and the signatures."""
+        return self.header() + h(self.wraps_bytes())
+
+    def to_bytes(self) -> bytes:
+        return self.header() + self.wraps_bytes() + _sigs_bytes(self.sigs)
+
+    @property
+    def hash(self) -> bytes:
+        return h(self.to_bytes())
+
+
+@dataclass(frozen=True)
+class GrantRecord:
+    group_id: bytes
+    member_id: bytes
+    suite: int
+    sig_suite: int
+    policy_hash: bytes
+    first: int
+    last: int
+    kem_ct: bytes
+    sealed_keys: bytes  # (last-first+1) x 32 + tag
+    sigs: Tuple[Tuple[int, bytes], ...] = ()
+
+    def header(self) -> bytes:
+        return (b"ACG2" + self.group_id + self.member_id
+                + struct.pack(">BB", self.suite, self.sig_suite) + self.policy_hash
+                + struct.pack(">II", self.first, self.last))
+
+    def digest(self) -> bytes:
+        return self.header() + self.kem_ct + self.sealed_keys
+
+    def to_bytes(self) -> bytes:
+        return self.digest() + _sigs_bytes(self.sigs)
+
+
+@dataclass(frozen=True)
+class DataRecord:
+    group_id: bytes
+    epoch: int
+    nonce: bytes
+    ciphertext: bytes
+
+    def header(self) -> bytes:
+        return b"ACD1" + self.group_id + struct.pack(">I", self.epoch) + self.nonce
+
+    def to_bytes(self) -> bytes:
+        return self.header() + self.ciphertext
+
+
+@dataclass(frozen=True)
+class ForkProof:
+    """Two validly authorised, different epoch records for one (group, epoch)."""
+    a_header: bytes
+    a_wraps_hash: bytes
+    a_sigs: Tuple[Tuple[int, bytes], ...]
+    b_header: bytes
+    b_wraps_hash: bytes
+    b_sigs: Tuple[Tuple[int, bytes], ...]
+
+    @classmethod
+    def of(cls, a: EpochRecord, b: EpochRecord) -> "ForkProof":
+        return cls(a.header(), h(a.wraps_bytes()), a.sigs, b.header(), h(b.wraps_bytes()), b.sigs)
+
+    def to_bytes(self) -> bytes:
+        return (self.a_header + self.a_wraps_hash + _sigs_bytes(self.a_sigs)
+                + self.b_header + self.b_wraps_hash + _sigs_bytes(self.b_sigs))
+
+    def slot(self) -> Tuple[bytes, int]:
+        return self.a_header[4:20], struct.unpack(">I", self.a_header[20:24])[0]
+
+    def verify(self, policy: PolicyRecord) -> FrozenSet[int]:
+        """Returns the administrators who signed both records (the culprits)."""
+        if self.a_header[:24] != self.b_header[:24] or self.a_header[4:20] != policy.group_id:
+            raise GroupError("fork proof records are not for the same group and epoch")
+        da, db = self.a_header + self.a_wraps_hash, self.b_header + self.b_wraps_hash
+        if da == db:
+            raise GroupError("fork proof records are identical")
+        return policy.authorise(da, self.a_sigs) & policy.authorise(db, self.b_sigs)
+
+
+DATA_OVERHEAD = 4 + 16 + 4 + 16 + TAG  # magic, group id, epoch, nonce, tag = 56
+EPOCH_FIXED = 4 + 16 + 4 + 1 + 1 + 32 + 32 + 32 + 1  # header + signature count = 123
+
+
+def record_key(group_id: bytes, epoch: int, epoch_key: bytes, nonce: bytes) -> bytes:
+    return hkdf(epoch_key, b"record" + group_id + struct.pack(">I", epoch) + nonce)
+
+
+def _check_epoch_shape(policy: PolicyRecord, rec: EpochRecord):
+    if rec.group_id != policy.group_id or rec.policy_hash != policy.hash:
+        raise GroupError("epoch record does not belong to this group policy")
+    if rec.sig_suite != policy.sig_suite:
+        raise GroupError("signature suite differs from group policy")
+    if rec.suite not in CT_LEN or any(len(w.kem_ct) != CT_LEN[rec.suite] or len(w.member_id) != 32
+                                      or len(w.wrapped) != 32 + TAG for w in rec.wraps):
+        raise GroupError("malformed epoch record")
+    if rec.epoch == 0 and rec.prev != b"\0" * 32:
+        raise GroupError("genesis epoch must have an empty prev link")
+
+
+# ---------------------------------------------------------------- storage node
+
+class StorageNode:
+    """Validation a non-member storage node can do without any group key."""
+
+    def __init__(self):
+        self.policies: Dict[bytes, PolicyRecord] = {}
+        self.epochs: Dict[Tuple[bytes, int], EpochRecord] = {}
+        self.forks: Dict[Tuple[bytes, int], ForkProof] = {}
+        self.data: List[DataRecord] = []
+
+    def put_policy(self, p: PolicyRecord):
+        if not 1 <= p.threshold <= len(p.admins):
+            raise GroupError("invalid threshold")
+        self.policies[p.group_id] = p
+
+    def put_epoch(self, rec: EpochRecord) -> Optional[ForkProof]:
+        policy = self.policies.get(rec.group_id)
+        if policy is None:
+            raise GroupError("unknown group")
+        _check_epoch_shape(policy, rec)
+        policy.authorise(rec.digest(), rec.sigs)
+        prev = self.epochs.get((rec.group_id, rec.epoch - 1))
+        if rec.epoch > 0 and prev is not None and rec.prev != prev.hash:
+            raise GroupError("epoch chain broken")
+        slot = (rec.group_id, rec.epoch)
+        held = self.epochs.get(slot)
+        if held is None:
+            self.epochs[slot] = rec
+            return None
+        if held.digest() == rec.digest():
+            return None
+        proof = ForkProof.of(held, rec)
+        self.forks[slot] = proof
+        return proof
+
+    def put_data(self, rec: DataRecord):
+        if (rec.group_id, rec.epoch) not in self.epochs:
+            raise GroupError("data record refers to an unknown epoch")
+        if (rec.group_id, rec.epoch) in self.forks:
+            raise GroupError("epoch is forked")
+        self.data.append(rec)
+
+
+# ---------------------------------------------------------------- member view
+
+class GroupView:
+    """A member's view: verifies records from the DHT and holds epoch keys."""
+
+    def __init__(self, me: Agent, policy: PolicyRecord):
+        self.me, self.policy, self.group_id = me, policy, policy.group_id
+        self.epochs: Dict[int, EpochRecord] = {}
+        self.keys: Dict[int, bytes] = {}
+        self.forked: Dict[int, FrozenSet[int]] = {}
+
+    @property
+    def current(self) -> int:
+        live = [e for e in self.keys if e not in self.forked]
+        return max(live) if live else -1
+
+    def ingest_epoch(self, rec: EpochRecord) -> Optional[ForkProof]:
+        _check_epoch_shape(self.policy, rec)
+        self.policy.authorise(rec.digest(), rec.sigs)
+        held = self.epochs.get(rec.epoch)
+        if held is not None and held.digest() != rec.digest():
+            proof = ForkProof.of(held, rec)
+            self.ingest_fork(proof)
+            return proof
+        if rec.epoch - 1 in self.epochs and rec.prev != self.epochs[rec.epoch - 1].hash:
+            raise GroupError("epoch chain broken")
+        self.epochs[rec.epoch] = rec
+        for w in rec.wraps:
+            if w.member_id == self.me.id:
+                key = _unwrap(self.me.kem(rec.suite), w.kem_ct, rec.header() + w.member_id, w.wrapped)
+                self._accept(rec.epoch, key)
+        return None
+
+    def ingest_fork(self, proof: ForkProof) -> FrozenSet[int]:
+        culprits = proof.verify(self.policy)
+        _, epoch = proof.slot()
+        self.forked[epoch] = culprits
+        self.keys.pop(epoch, None)
+        return culprits
+
+    def ingest_grant(self, rec: GrantRecord):
+        if rec.group_id != self.group_id or rec.member_id != self.me.id or rec.policy_hash != self.policy.hash:
+            raise GroupError("grant not addressed to this member")
+        self.policy.authorise(rec.digest(), rec.sigs)
+        blob = _unwrap(self.me.kem(rec.suite), rec.kem_ct, rec.header(), rec.sealed_keys)
+        for i, e in enumerate(range(rec.first, rec.last + 1)):
+            if e not in self.epochs:
+                raise GroupError(f"fetch epoch record {e} before the grant")
+            self._accept(e, blob[32 * i:32 * (i + 1)])
+
+    def _accept(self, epoch: int, key: bytes):
+        if epoch in self.forked:
+            raise GroupError(f"epoch {epoch} is forked")
+        if commitment(self.group_id, epoch, key) != self.epochs[epoch].commit:
+            raise GroupError(f"epoch {epoch} key does not match its public commitment")
+        self.keys[epoch] = key
+
+    def seal(self, plaintext: bytes) -> DataRecord:
+        e = self.current
+        if e < 0:
+            raise GroupError("no epoch key")
+        nonce = os.urandom(16)
+        rec = DataRecord(self.group_id, e, nonce, b"")
+        ct = ChaCha20Poly1305(record_key(self.group_id, e, self.keys[e], nonce)).encrypt(
+            ZERO_NONCE, plaintext, rec.header())
+        return replace(rec, ciphertext=ct)
+
+    def open(self, rec: DataRecord) -> bytes:
+        if rec.epoch in self.forked:
+            raise GroupError(f"epoch {rec.epoch} is forked")
+        key = self.keys.get(rec.epoch)
+        if key is None:
+            raise GroupError(f"no key for epoch {rec.epoch}")
+        try:
+            return ChaCha20Poly1305(record_key(self.group_id, rec.epoch, key, rec.nonce)).decrypt(
+                ZERO_NONCE, rec.ciphertext, rec.header())
+        except InvalidTag as e:
+            raise GroupError("record authentication failed") from e
+
+
+# ---------------------------------------------------------------- administrators
+
+class GroupAdmin:
+    """Administrator role. `admins[0]` builds records; the first `threshold`
+    admins co-sign (in deployment co-signing is a separate round)."""
+
+    def __init__(self, admins, suite: int = SUITE_HYBRID, sig_suite: int = SIG_HYBRID,
+                 threshold: int = 1):
+        admins = list(admins) if isinstance(admins, (list, tuple)) else [admins]
+        if not 1 <= threshold <= len(admins):
+            raise ValueError("threshold must be between 1 and the number of admins")
+        self.admins, self.suite = admins, suite
+        self.policy = PolicyRecord(tuple(a.card for a in admins), threshold, sig_suite, os.urandom(16))
+        self.group_id = self.policy.group_id
+        self.members: Dict[bytes, Card] = {}
+        self.records: List[EpochRecord] = []
+        self.view = GroupView(admins[0], self.policy)
+
+    def sign(self, digest: bytes, signers: Optional[Sequence[int]] = None):
+        idx = range(self.policy.threshold) if signers is None else signers
+        return tuple((i, self.admins[i].sign(self.policy.sig_suite, digest)) for i in idx)
+
+    def build_epoch(self, key: Optional[bytes] = None, wrap_key=None, signers=None) -> EpochRecord:
+        """Build (without publishing) the next epoch. `wrap_key` lets tests model a
+        malicious administrator that wraps different keys for different members."""
+        epoch = len(self.records)
+        prev = self.records[-1].hash if self.records else b"\0" * 32
+        key = key or os.urandom(32)
+        base = EpochRecord(self.group_id, epoch, self.suite, self.policy.sig_suite, self.policy.hash,
+                           prev, commitment(self.group_id, epoch, key), ())
+        wraps = []
+        for mid, card in sorted(self.members.items()):
+            k = wrap_key(mid) if wrap_key else key
+            ct, wrapped = _wrap(self.suite, card.kem_pks[self.suite], base.header() + mid, k)
+            wraps.append(Wrap(mid, ct, wrapped))
+        rec = replace(base, wraps=tuple(wraps))
+        return replace(rec, sigs=self.sign(rec.digest(), signers))
+
+    def _new_epoch(self) -> EpochRecord:
+        rec = self.build_epoch()
+        self.records.append(rec)
+        self.view.ingest_epoch(rec)
+        return rec
+
+    def create(self, cards: List[Card]) -> EpochRecord:
+        self.members = {c.id: c for c in [*(a.card for a in self.admins), *cards]}
+        return self._new_epoch()
+
+    def remove(self, member_id: bytes) -> EpochRecord:
+        self.members.pop(member_id)
+        return self._new_epoch()
+
+    def migrate(self, suite: int) -> EpochRecord:
+        """Rotate to a new KEM suite (e.g. classic -> hybrid). Protects future records only."""
+        self.suite = suite
+        return self._new_epoch()
+
+    def add(self, card: Card, history: bool = True):
+        """history=True: a GrantRecord for every past epoch, without rotating.
+        history=False: rotate, so the joiner cannot read records already in the
+        current epoch; returns the new EpochRecord."""
+        self.members[card.id] = card
+        if not history:
+            return self._new_epoch()
+        first, last = 0, len(self.records) - 1
+        base = GrantRecord(self.group_id, card.id, self.suite, self.policy.sig_suite, self.policy.hash,
+                           first, last, b"", b"")
+        keys = b"".join(self.view.keys[e] for e in range(first, last + 1))
+        ct, sealed = _wrap(self.suite, card.kem_pks[self.suite], base.header(), keys)
+        rec = replace(base, kem_ct=ct, sealed_keys=sealed)
+        return replace(rec, sigs=self.sign(rec.digest()))
+
+
+def epoch_record_size(n_members: int, suite: int, sig_suite: int = SIG_HYBRID, signers: int = 1) -> int:
+    return EPOCH_FIXED + n_members * (32 + CT_LEN[suite] + 32 + TAG) + signers * (1 + SIG_LEN[sig_suite])
+
+
+def grant_record_size(n_epochs: int, suite: int, sig_suite: int = SIG_HYBRID, signers: int = 1) -> int:
+    return (4 + 16 + 32 + 2 + 32 + 8 + CT_LEN[suite] + 32 * n_epochs + TAG
+            + 1 + signers * (1 + SIG_LEN[sig_suite]))
