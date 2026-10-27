@@ -1,0 +1,12 @@
+[package]
+name = "acdht-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Native Rust timings of the group-epoch sealing core operations"
+
+[dependencies]
+aws-lc-rs = "=1.18.2"
+
+[profile.release]
+debug = false

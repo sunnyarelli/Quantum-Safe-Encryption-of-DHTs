@@ -56,6 +56,8 @@ bench/                      benchmarks and generated results (*.md)
 testbed/                    multi-process fork-detection testbed (TCP, delay/loss/churn)
 transport-probe/            Rust probe + decoder: negotiated TLS group observed on the wire
 study/                      crates.io ecosystem study (per-crate results kept private)
+bench-rs/                   Rust (aws-lc-rs) re-implementation of the core operations, for timing
+proverif/                   symbolic protocol model (ProVerif): secrecy, consistency, accountability
 ```
 
 ## Run
@@ -72,3 +74,7 @@ python -m venv .venv
 
 Research prototype; not independently audited. Python cannot reliably zeroise memory. Agent
 identities and record authorship still use Ed25519 (epoch and grant records use hybrid signatures).
+
+## Licence
+
+Proprietary, all rights reserved (see `LICENSE`), except `pqaudit/` and `transport-probe/`, which are under the Apache License 2.0.

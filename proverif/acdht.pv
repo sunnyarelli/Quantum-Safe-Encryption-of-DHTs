@@ -1,0 +1,108 @@
+(* Symbolic model of group-epoch sealing (ProVerif 2.x).
+
+   Properties:
+     (1) secrecy of a data record's payload when the classical KEM component is broken
+         (the attacker holds every X25519 secret key, modelling a CRQC);
+     (2) key consistency: two members that accept a key for the same epoch header accept the
+         same key, even for records built by a corrupted administrator;
+     (3) fork accountability: a storage node blames an administrator only if that administrator
+         was corrupted. An honest administrator signs one digest per epoch slot.
+
+   Run:  proverif acdht.pv          (expected: all three queries "is true")
+   Sanity check: proverif acdht-sanity.pv   (both KEM components broken: query (1) must FAIL) *)
+
+type skey.
+type pkey.
+type sskey.
+type spkey.
+type key.
+type rand.
+
+free c: channel.
+
+(* hybrid KEM: X = classical component, M = post-quantum component *)
+fun pkX(skey): pkey.
+fun ctX(pkey, rand): bitstring.
+fun ssX(pkey, rand): key.
+reduc forall sk: skey, r: rand; decX(sk, ctX(pkX(sk), r)) = ssX(pkX(sk), r).
+
+fun pkM(skey): pkey.
+fun ctM(pkey, rand): bitstring.
+fun ssM(pkey, rand): key.
+reduc forall sk: skey, r: rand; decM(sk, ctM(pkM(sk), r)) = ssM(pkM(sk), r).
+
+fun combine(key, key): key.                      (* X-Wing style combiner *)
+fun kdf(key, bitstring): key.
+fun commit(bitstring, bitstring, key): bitstring.
+fun h(bitstring): bitstring.
+
+(* key wrap and record encryption (AEAD with associated data) *)
+fun wrapk(key, bitstring, key): bitstring.
+reduc forall k: key, ad: bitstring, x: key; unwrapk(k, ad, wrapk(k, ad, x)) = x.
+fun aenc(key, bitstring, bitstring): bitstring.
+reduc forall k: key, ad: bitstring, m: bitstring; adec(k, ad, aenc(k, ad, m)) = m.
+
+(* signatures (the unforgeable component of the hybrid signature) *)
+fun spk(sskey): spkey.
+fun sign(sskey, bitstring): bitstring.
+reduc forall sk: sskey, m: bitstring; checksign(spk(sk), m, sign(sk, m)) = m.
+
+free secretData: bitstring [private].
+
+event Corrupt(spkey).
+event Blame(spkey).
+event Accept(pkey, bitstring, key).
+
+query attacker(secretData).
+query m1: pkey, m2: pkey, r: bitstring, k1: key, k2: key;
+      event(Accept(m1, r, k1)) && event(Accept(m2, r, k2)) ==> k1 = k2.
+query a: spkey; event(Blame(a)) ==> event(Corrupt(a)).
+
+(* Honest administrator: a fresh epoch slot per session, so it signs one digest per slot. *)
+let Admin(ska: sskey, G: bitstring, pxA: pkey, pmA: pkey, pxB: pkey, pmB: pkey) =
+  new e: bitstring;
+  new ke: key;
+  let hdr = (G, e, commit(G, e, ke)) in
+  new rxA: rand; new rmA: rand; new rxB: rand; new rmB: rand;
+  let wA = wrapk(kdf(combine(ssX(pxA, rxA), ssM(pmA, rmA)), hdr), hdr, ke) in
+  let wB = wrapk(kdf(combine(ssX(pxB, rxB), ssM(pmB, rmB)), hdr), hdr, ke) in
+  let entries = ((ctX(pxA, rxA), ctM(pmA, rmA), wA), (ctX(pxB, rxB), ctM(pmB, rmB), wB)) in
+  let d = (hdr, h(entries)) in
+  out(c, (hdr, entries, sign(ska, d)));
+  new n: bitstring;
+  out(c, (G, e, n, aenc(kdf(ke, n), (G, e, n), secretData))).
+
+(* Member: checks the administrator's signature on (header, entries hash), unwraps its own entry
+   and accepts the key only if it matches the commitment in the header. *)
+let Member(skx: skey, skm: skey, spka: spkey, G: bitstring) =
+  in(c, (hdr: bitstring, eh: bitstring, sig: bitstring, cx: bitstring, cm: bitstring, w: bitstring));
+  if checksign(spka, (hdr, eh), sig) = (hdr, eh) then
+  let (=G, e: bitstring, cm_: bitstring) = hdr in
+  let k = unwrapk(kdf(combine(decX(skx, cx), decM(skm, cm)), hdr), hdr, w) in
+  if commit(G, e, k) = cm_ then
+  event Accept(pkM(skm), hdr, k).
+
+(* Storage node: blames an administrator whose signatures appear on two different digests
+   for the same (group, epoch) slot. *)
+let Node(spka: spkey) =
+  in(c, (h1: bitstring, eh1: bitstring, s1: bitstring, h2: bitstring, eh2: bitstring, s2: bitstring));
+  let (g1: bitstring, e1: bitstring, c1: bitstring) = h1 in
+  let (g2: bitstring, e2: bitstring, c2: bitstring) = h2 in
+  if g1 = g2 && e1 = e2 && (h1, eh1) <> (h2, eh2) then
+  if checksign(spka, (h1, eh1), s1) = (h1, eh1) then
+  if checksign(spka, (h2, eh2), s2) = (h2, eh2) then
+  event Blame(spka).
+
+process
+  new skA: sskey; new skZ: sskey;
+  new sxA: skey; new smA: skey; new sxB: skey; new smB: skey;
+  new G: bitstring;
+  out(c, (G, spk(skA), spk(skZ), pkX(sxA), pkM(smA), pkX(sxB), pkM(smB)));
+  out(c, (sxA, sxB));                              (* CRQC: classical secret keys are known *)
+  (
+      (!Admin(skA, G, pkX(sxA), pkM(smA), pkX(sxB), pkM(smB)))
+    | (event Corrupt(spk(skZ)); out(c, skZ))       (* a second administrator is corrupted *)
+    | (!Member(sxA, smA, spk(skA), G)) | (!Member(sxA, smA, spk(skZ), G))
+    | (!Member(sxB, smB, spk(skA), G)) | (!Member(sxB, smB, spk(skZ), G))
+    | (!Node(spk(skA))) | (!Node(spk(skZ)))
+  )

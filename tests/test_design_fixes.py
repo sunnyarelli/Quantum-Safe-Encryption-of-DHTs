@@ -61,10 +61,10 @@ def test_anonymous_wraps_hide_member_ids_and_still_work():
     ids = {m.id for m in members} | {ga.admins[0].id}
     assert not ids & {w.member_id for w in e0.wraps}
     for m in members:
-        v = GroupView(m, ga.policy)
+        v = GroupView(m, ga.policy, anonymous=True)
         v.ingest_epoch(e0)
         assert 0 in v.keys
-    outsider = GroupView(Agent(), ga.policy)
+    outsider = GroupView(Agent(), ga.policy, anonymous=True)
     outsider.ingest_epoch(e0)
     assert 0 not in outsider.keys
     e1 = ga.build_epoch()
@@ -78,8 +78,8 @@ def test_anonymous_mode_still_detects_a_selectively_wrong_key():
     key = b"\x02" * 32
     bad = ga.build_epoch(key=key, wrap_key=lambda mid: b"\x01" * 32 if mid == victim.id else key)
     with pytest.raises(GroupError, match="commitment"):
-        GroupView(victim, ga.policy).ingest_epoch(bad)
-    honest = GroupView(other, ga.policy)
+        GroupView(victim, ga.policy, anonymous=True).ingest_epoch(bad)
+    honest = GroupView(other, ga.policy, anonymous=True)
     honest.ingest_epoch(bad)
     assert honest.keys[0] == key
 

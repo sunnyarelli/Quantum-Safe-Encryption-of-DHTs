@@ -37,14 +37,14 @@ def main():
             # find which members sit in the middle and at the end of the shuffled wrap list
             pos = {}
             for m in members:
-                v = GroupView(m, ga.policy)
+                v = GroupView(m, ga.policy, anonymous=True)
                 t = time.perf_counter()
                 v.ingest_epoch(e0)
                 pos[m] = time.perf_counter() - t
             ranked = sorted(members, key=lambda m: pos[m])
             mid, last = ranked[len(ranked) // 2], ranked[-1]
-            rows.append(timed(lambda: GroupView(mid, ga.policy).ingest_epoch(e0), reps))
-            rows.append(timed(lambda: GroupView(last, ga.policy).ingest_epoch(e0), reps))
+            rows.append(timed(lambda: GroupView(mid, ga.policy, anonymous=True).ingest_epoch(e0), reps))
+            rows.append(timed(lambda: GroupView(last, ga.policy, anonymous=True).ingest_epoch(e0), reps))
         print(f"| {n} | {rows[0]:.2f} | {rows[1]:.2f} | {rows[2]:.2f} |")
 
     print("\n| operation | time (ms) | extra bytes |")

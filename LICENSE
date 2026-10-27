@@ -1,0 +1,11 @@
+Copyright Sunny Goud Arelli. All rights reserved.
+
+This repository is proprietary and confidential. No licence is granted to use, copy, modify,
+distribute or create derivative works of any part of it, except where a subdirectory contains its own
+LICENSE file, in which case that file governs the contents of that subdirectory:
+
+  pqaudit/           Apache License 2.0 (pqaudit/LICENSE)
+  transport-probe/   Apache License 2.0 (transport-probe/LICENSE)
+
+The group-epoch sealing method implemented in acdht/ may be the subject of patent applications.
+For licensing enquiries contact sunnyarelli@gmail.com.

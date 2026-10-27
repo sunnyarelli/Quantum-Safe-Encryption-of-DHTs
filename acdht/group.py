@@ -393,8 +393,11 @@ class StorageNode:
 class GroupView:
     """A member's view: verifies records from the DHT and holds epoch keys."""
 
-    def __init__(self, me: Agent, policy: PolicyRecord):
+    def __init__(self, me: Agent, policy: PolicyRecord, anonymous: bool = False):
+        """anonymous=True for groups whose epoch records use anonymous wraps (members learn this
+        with the group invitation); only then does the view try every wrap by trial decapsulation."""
         self.me, self.policy, self.group_id = me, policy, policy.group_id
+        self.anonymous = anonymous
         self.epochs: Dict[int, EpochRecord] = {}
         self.keys: Dict[int, bytes] = {}
         self.forked: Dict[int, FrozenSet[int]] = {}
@@ -421,6 +424,8 @@ class GroupView:
             key = _unwrap(keys, mine[0].kem_ct, rec.header() + mine[0].member_id, mine[0].wrapped)
             self._accept(rec.epoch, key)
             return None
+        if not self.anonymous:
+            return None                                          # not a member of this epoch
         # Anonymous wraps carry no member id: try each one (trial decapsulation).
         for w in rec.wraps:
             try:
