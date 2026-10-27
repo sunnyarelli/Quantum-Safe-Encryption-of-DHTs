@@ -22,6 +22,7 @@ STEPS = [
     ("fork detection simulation", [PY, "-m", "acdht.fork_sim"], "bench/fork-sim.md"),
     ("figures and drawings", [PY, "paper/figures/make_figures.py"], "bench/figures.md"),
     ("paper structure check", [PY, "paper/check_tex.py"], None),
+    ("paper numbers check", [PY, "paper/check_numbers.py"], None),
 ]
 
 
