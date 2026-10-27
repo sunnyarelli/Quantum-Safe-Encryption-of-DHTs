@@ -71,6 +71,19 @@ def test_anonymous_wraps_hide_member_ids_and_still_work():
     assert {w.member_id for w in e0.wraps}.isdisjoint(w.member_id for w in e1.wraps)  # unlinkable
 
 
+def test_anonymous_mode_still_detects_a_selectively_wrong_key():
+    admin, victim, other = Agent(), Agent(), Agent()
+    ga = GroupAdmin(admin, anonymous=True)
+    ga.members = {c.id: c for c in (admin.card, victim.card, other.card)}
+    key = b"\x02" * 32
+    bad = ga.build_epoch(key=key, wrap_key=lambda mid: b"\x01" * 32 if mid == victim.id else key)
+    with pytest.raises(GroupError, match="commitment"):
+        GroupView(victim, ga.policy).ingest_epoch(bad)
+    honest = GroupView(other, ga.policy)
+    honest.ingest_epoch(bad)
+    assert honest.keys[0] == key
+
+
 # 3. Post-compromise security ----------------------------------------------------------------
 
 def test_kem_rotation_locks_out_a_copied_keystore():
