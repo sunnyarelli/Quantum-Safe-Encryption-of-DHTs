@@ -45,7 +45,7 @@ planning removes **37.9 %** of modelled harvest exposure, against 11.5 % / 7.0 %
 oldest-first / largest-first / random. The closed-form harvest model matches a DHT simulation to within
 3.1 percentage points.
 
-Reproduce everything: `python reproduce.py` (pinned versions in `requirements-lock.txt`).
+Reproduce everything: `python code/reproduce.py` (pinned versions in `requirements-lock.txt`).
 
 ## Layout
 
@@ -62,12 +62,15 @@ proverif/                   symbolic protocol model (ProVerif): secrecy, consist
 
 ## Run
 
+From the repository root (the virtual environment stays there):
+
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe -m acdht.sim
-.\.venv\Scripts\python.exe -m pqaudit path\to\cargo\workspace
+.\.venv\Scripts\python.exe -m pip install -e ".\code[dev]"
+cd code
+..\.venv\Scripts\python.exe -m pytest -q
+..\.venv\Scripts\python.exe -m acdht.sim
+..\.venv\Scripts\python.exe -m pqaudit path\to\cargo\workspace
 ```
 
 ## Caveats

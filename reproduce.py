@@ -1,16 +1,17 @@
 """Reproduce every number, table and figure in the evaluation.
 
-    python reproduce.py
+    python code/reproduce.py
 
 Runs the test suite, the native benchmarks, the storage simulation, the Monte
-Carlo harvest validation and the figure generator, writing results to bench/.
+Carlo harvest validation and the figure generator, writing results to code/bench/.
 """
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent          # code/
+REPO = ROOT.parent                               # repository root
 PY = sys.executable
 ENV = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8"}
 
@@ -25,12 +26,12 @@ STEPS = [
     ("handshake capture analysis", [PY, "transport-probe/analyse.py",
                                     *map(str, sorted((ROOT / "transport-probe" / "captures").glob("*.txt")))],
      "bench/transport-probe.md"),
-    ("figures and drawings", [PY, "paper/figures/make_figures.py"], "bench/figures.md"),
+    ("figures and drawings", [PY, str(REPO / "papers" / "figures" / "make_figures.py")], "bench/figures.md"),
     # slow steps (about 25 and 40 minutes): run with --full
     ("fork detection, 100 members x 100 runs", [PY, "-m", "acdht.fork_sim", "--large"], "bench/fork-sim-large.md", "full"),
     ("multi-process testbed", [PY, "-m", "testbed.sweep", "5"], "bench/testbed.md", "full"),
-    ("paper structure check", [PY, "paper/check_tex.py"], None),
-    ("paper numbers check", [PY, "paper/check_numbers.py"], None),
+    ("paper structure check", [PY, str(REPO / "papers" / "check_tex.py")], None),
+    ("paper numbers check", [PY, str(REPO / "papers" / "check_numbers.py")], None),
 ]
 
 
