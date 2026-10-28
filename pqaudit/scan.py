@@ -76,25 +76,43 @@ def _spec(raw, workspace_deps: dict, name: str) -> DepSpec:
 
 
 def _deps(manifest: dict):
+    """Yield (package name, raw spec, dependency key) for every normal and build dependency entry,
+    including target-specific ones. The key differs from the package name for renamed dependencies."""
     tables = [manifest.get(t, {}) for t in DEP_TABLES]
     for target in manifest.get("target", {}).values():
         tables += [target.get(t, {}) for t in DEP_TABLES]
     for table in tables:
         for key, raw in table.items():
             name = raw.get("package", key) if isinstance(raw, dict) else key
-            yield name, raw
+            yield name, raw, key
 
 
-def _forwarded(manifest: dict, dep: str) -> dict:
-    """Map each crate feature to the `dep` features it enables, following crate features transitively."""
+def dep_specs(manifest: dict, workspace_deps: dict):
+    """Effective spec per package, merged the way Cargo unifies features: a package listed in several
+    tables (normal, build, per-target) gets the union of their features, and its default features
+    are on if any entry leaves them on. Also returns the dependency keys each package is listed under."""
+    specs, keys = {}, {}
+    for name, raw, key in _deps(manifest):
+        s = _spec(raw, workspace_deps, key)
+        if name in specs:
+            s = DepSpec(specs[name].default_features or s.default_features, specs[name].features | s.features)
+        specs[name] = s
+        keys.setdefault(name, set()).add(key)
+    return specs, keys
+
+
+def _forwarded(manifest: dict, dep) -> dict:
+    """Map each crate feature to the features it enables on dependency `dep` (a key, or a set of keys
+    for a renamed or repeated dependency), following crate features transitively."""
     table = manifest.get("features", {})
+    names = {dep} if isinstance(dep, str) else set(dep)
 
     def walk(feat, seen):
         out = set()
         for item in table.get(feat, []):
             if "/" in item:
                 name, f = item.split("/", 1)
-                if name.rstrip("?") == dep:
+                if name.rstrip("?") in names:
                     out.add(f)
             elif item in table and item not in seen:
                 out |= walk(item, seen | {item})
@@ -148,12 +166,12 @@ def scan_static(root: Path):
         if "package" not in manifest:
             continue
         rel = str(mpath.relative_to(root)).replace("\\", "/")
-        deps = {n: _spec(raw, workspace_deps, n) for n, raw in _deps(manifest)}
+        deps, keys = dep_specs(manifest, workspace_deps)
 
         iroh = deps.get("iroh")
         if iroh:
             # iroh TLS features can also be switched on from this crate's own [features] table
-            fwd = _forwarded(manifest, "iroh")
+            fwd = _forwarded(manifest, keys["iroh"])
             base = DepSpec(iroh.default_features, iroh.features | fwd.get("default", set()))
             found = list(_iroh_findings(base, rel))
             findings += found

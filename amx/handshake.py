@@ -199,22 +199,27 @@ class Responder:
             if peer is None:
                 raise HandshakeError("unknown initiator id; retry with inline_static")
 
-        out = []
-        if p.hybrid:
-            ex_sk, ex_r = x25519_keygen()
-            out.append(ex_r)
-            th = h(th, ex_r)
-            ck, _ = mix(ck, x25519(ex_sk, ex_i))
+        # These steps use values the initiator chose (its X25519 share, ephemeral and static KEM keys);
+        # an invalid one must surface as HandshakeError, like every other failure.
+        try:
+            out = []
+            if p.hybrid:
+                ex_sk, ex_r = x25519_keygen()
+                out.append(ex_r)
+                th = h(th, ex_r)
+                ck, _ = mix(ck, x25519(ex_sk, ex_i))
 
-        k2, ct_e = kem_encaps(p.level, ek_e)
-        out.append(ct_e)
-        th = h(th, ct_e)
-        ck, _ = mix(ck, k2)
+            k2, ct_e = kem_encaps(p.level, ek_e)
+            out.append(ct_e)
+            th = h(th, ct_e)
+            ck, _ = mix(ck, k2)
 
-        k3, ct_si = kem_encaps(p.level, peer.ek)
-        out.append(ct_si)
-        th = h(th, ct_si)
-        ck, key = mix(ck, k3)
+            k3, ct_si = kem_encaps(p.level, peer.ek)
+            out.append(ct_si)
+            th = h(th, ct_si)
+            ck, key = mix(ck, k3)
+        except Exception as e:
+            raise HandshakeError("invalid initiator key material") from e
 
         conf = aead_enc(key, 0, th, b"")
         out.append(conf)

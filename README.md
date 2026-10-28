@@ -51,7 +51,7 @@ Reproduce everything: `python code/reproduce.py` (pinned versions in `requiremen
 
 ```
 acdht/  pqaudit/  amx/      code
-tests/                      73 tests (pytest + hypothesis property tests)
+tests/                      82 tests (pytest + hypothesis property tests)
 bench/                      benchmarks and generated results (*.md)
 testbed/                    multi-process fork-detection testbed (TCP, delay/loss/churn)
 transport-probe/            Rust probe + decoder: negotiated TLS group observed on the wire

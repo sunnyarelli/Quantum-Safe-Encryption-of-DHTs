@@ -82,3 +82,20 @@ def test_default_crate_feature_chain_enables_ring(tmp_path):
                '[dependencies]\niroh = { version = "1", default-features = false }\n',
                EXPLICIT_SRC)
     assert rules(scan_static(tmp_path)) == ["PQ002"]
+
+
+def test_dependency_listed_in_two_tables_is_unified(tmp_path):
+    # Cargo merges both entries: the target table leaves iroh's defaults (tls-ring) on, so the
+    # aws-lc-rs request in [dependencies] is silently overridden on that platform.
+    make_crate(tmp_path,
+               "[target.'cfg(unix)'.dependencies]\niroh = { version = \"1\", features = [\"metrics\"] }\n"
+               '[dependencies]\niroh = { version = "1", default-features = false, features = ["tls-aws-lc-rs"] }\n')
+    assert rules(scan_static(tmp_path)) == ["PQ001"]
+
+
+def test_feature_forwarded_through_renamed_dependency(tmp_path):
+    make_crate(tmp_path,
+               '[dependencies]\nnet = { package = "iroh", version = "1", default-features = false, '
+               'features = ["tls-aws-lc-rs"] }\n\n[features]\nring = ["net/tls-ring"]\n')
+    found = scan_static(tmp_path)
+    assert rules(found) == ["PQ001"] and "`ring`" in found[0].message

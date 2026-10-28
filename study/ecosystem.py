@@ -32,7 +32,7 @@ try:
 except ImportError:
     import tomli as tomllib
 
-from pqaudit.scan import DepSpec, _deps, _forwarded, _spec
+from pqaudit.scan import DepSpec, _forwarded, dep_specs
 
 UA = {"User-Agent": "pq-readiness-study (sunnyarelli@gmail.com)"}
 API = "https://crates.io/api/v1/crates/iroh/reverse_dependencies?per_page=100&page={}"
@@ -93,12 +93,12 @@ def classify(crate_dir: Path, req: str, all_features: bool = False) -> str:
         manifest = tomllib.loads((crate_dir / "Cargo.toml").read_text(encoding="utf-8"))
     except Exception:
         return "-"
-    deps = {n: _spec(raw, {}, n) for n, raw in _deps(manifest)}
+    deps, keys = dep_specs(manifest, {})
     iroh, rustls = deps.get("iroh"), deps.get("rustls")
     if iroh is None or major(req) < 1:
         return "-"
     # iroh features can also be switched on through the crate's own [features] table
-    fwd = _forwarded(manifest, "iroh")
+    fwd = _forwarded(manifest, keys["iroh"])
     extra = set().union(*fwd.values()) if all_features and fwd else fwd.get("default", set())
     iroh = DepSpec(iroh.default_features, iroh.features | extra)
     src = "".join(p.read_text(encoding="utf-8", errors="ignore") for p in crate_dir.rglob("*.rs"))

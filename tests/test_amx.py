@@ -125,3 +125,22 @@ def test_capsule_header_tamper(agents):
     raw[10] ^= 1  # task_id byte
     with pytest.raises(CapsuleError):
         open_capsule(Capsule.from_bytes(bytes(raw)), a)
+
+
+@pytest.mark.parametrize("attack", ["low-order x25519", "invalid ephemeral KEM key"])
+def test_malicious_initiator_key_material_is_a_handshake_error(agents, monkeypatch, attack):
+    import amx.handshake as hs
+    i_id, r_id = agents[0], agents[1]
+    d = Directory()
+    d.add(i_id.card)
+    pool = EphemeralPool(LEVEL)
+    if attack == "low-order x25519":
+        real = hs.x25519_keygen
+        monkeypatch.setattr(hs, "x25519_keygen", lambda: (real()[0], bytes(32)))
+    else:
+        acquire = pool.acquire
+        monkeypatch.setattr(pool, "acquire", lambda: (lambda w, ek: (w, b"\xff" * len(ek)))(*acquire()))
+    m1 = Initiator(i_id, r_id.card, pool, Policy(LEVEL, True)).write_msg1()
+    monkeypatch.undo()
+    with pytest.raises(HandshakeError):
+        Responder(r_id, d).read_msg1(m1)

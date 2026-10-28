@@ -155,6 +155,13 @@ class PolicyRecord:
     sig_suite: int
     nonce: bytes
 
+    def __post_init__(self):
+        # A threshold of 0 would accept unsigned epoch records; one above n could never be met.
+        if not 1 <= self.threshold <= len(self.admins):
+            raise GroupError("policy threshold must be between 1 and the number of administrators")
+        if self.sig_suite not in SIG_LEN:
+            raise GroupError("unknown signature suite")
+
     def to_bytes(self) -> bytes:
         return (b"ACP1" + struct.pack(">BBB", len(self.admins), self.threshold, self.sig_suite)
                 + self.nonce + b"".join(struct.pack(">I", len(c.to_bytes())) + c.to_bytes()
@@ -178,6 +185,13 @@ class PolicyRecord:
         if len(ok) < self.threshold:
             raise GroupError(f"only {len(ok)} of {self.threshold} required administrator signatures verify")
         return ok
+
+
+def _kem_pk(card: "Card", suite: int) -> bytes:
+    pk = card.kem_pks.get(suite)
+    if pk is None:
+        raise GroupError(f"agent has published no key for KEM suite {suite}")
+    return pk
 
 
 def _wrap(suite: int, pk: bytes, ad: bytes, secret: bytes) -> Tuple[bytes, bytes]:
@@ -341,6 +355,7 @@ class StorageNode:
         self.policies: Dict[bytes, PolicyRecord] = {}
         self.epochs: Dict[Tuple[bytes, int], EpochRecord] = {}
         self.forks: Dict[Tuple[bytes, int], ForkProof] = {}
+        self.latest: Dict[bytes, int] = {}                  # newest stored epoch per group
         self.data: List[DataRecord] = []
 
     def put_policy(self, p: PolicyRecord):
@@ -357,10 +372,14 @@ class StorageNode:
         prev = self.epochs.get((rec.group_id, rec.epoch - 1))
         if rec.epoch > 0 and prev is not None and rec.prev != prev.hash:
             raise GroupError("epoch chain broken")
+        nxt = self.epochs.get((rec.group_id, rec.epoch + 1))
+        if nxt is not None and nxt.prev != rec.hash:
+            raise GroupError("epoch chain broken")              # the stored next epoch links elsewhere
         slot = (rec.group_id, rec.epoch)
         held = self.epochs.get(slot)
         if held is None:
             self.epochs[slot] = rec
+            self.latest[rec.group_id] = max(self.latest.get(rec.group_id, -1), rec.epoch)
             return None
         if held.digest() == rec.digest():
             return None
@@ -387,9 +406,9 @@ class StorageNode:
             raise GroupError("data record refers to an unknown epoch")
         if (rec.group_id, rec.epoch) in self.forks:
             raise GroupError("epoch is forked")
-        if (rec.group_id, rec.epoch + 1) in self.epochs:
-            # Stale-epoch rule: once epoch e+1 exists, new records under e are refused, so a member
-            # kept unaware of a removal cannot keep sealing data the removed member can read.
+        if self.latest[rec.group_id] > rec.epoch:
+            # Stale-epoch rule: once any later epoch exists, new records under e are refused, so a
+            # member kept unaware of a removal cannot keep sealing data the removed member can read.
             raise GroupError("epoch is superseded; fetch the newest epoch record and seal again")
         self.data.append(rec)
 
@@ -581,7 +600,7 @@ class GroupAdmin:
         for mid, card in sorted(self.members.items()):
             k = wrap_key(mid) if wrap_key else key
             wid = os.urandom(32) if self.anonymous else mid
-            ct, wrapped = _wrap(self.suite, card.kem_pks[self.suite], base.header() + wid, k)
+            ct, wrapped = _wrap(self.suite, _kem_pk(card, self.suite), base.header() + wid, k)
             wraps.append(Wrap(wid, ct, wrapped))
         if self.anonymous:
             wraps.sort(key=lambda w: w.member_id)               # random ids: order reveals nothing
@@ -630,7 +649,7 @@ class GroupAdmin:
         base = GrantRecord(self.group_id, card.id, self.suite, self.policy.sig_suite, self.policy.hash,
                            first, last, b"", b"")
         keys = b"".join(self.view.keys[e] for e in range(first, last + 1))
-        ct, sealed = _wrap(self.suite, card.kem_pks[self.suite], base.header(), keys)
+        ct, sealed = _wrap(self.suite, _kem_pk(card, self.suite), base.header(), keys)
         rec = replace(base, kem_ct=ct, sealed_keys=sealed)
         return replace(rec, sigs=self.sign(rec.digest()))
 
