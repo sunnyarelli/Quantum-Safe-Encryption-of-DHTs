@@ -57,6 +57,10 @@ class GroupError(Exception):
     pass
 
 
+class QuorumIncomplete(GroupError):
+    """Fewer than q replicas returned a valid record: retry the read."""
+
+
 def h(*parts: bytes) -> bytes:
     m = hashlib.sha3_256()
     for p in parts:
@@ -472,6 +476,38 @@ class GroupView:
         for r in newer:
             self.ingest_epoch(r)
         return not newer
+
+    def ingest_quorum(self, replies: Sequence[Optional[EpochRecord]], q: int) -> Optional[ForkProof]:
+        """Strict quorum read of one epoch slot: `replies` holds what the storage nodes returned
+        (None for no answer or "no such record"). The epoch key is accepted only once at least q
+        replies carry a valid record and all of them are identical. Conflicting valid records yield
+        a fork proof, which is applied and returned. Otherwise QuorumIncomplete is raised and the
+        caller retries, so a replica that withholds or garbles the record only delays acceptance.
+
+        Without this check a member that asks one replica can accept a forked key that other
+        members never see (bench/fork-sim-large.md, bench/testbed.md)."""
+        if q < 1:
+            raise ValueError("q must be at least 1")
+        valid: List[EpochRecord] = []
+        for r in replies:
+            if r is None:
+                continue
+            try:
+                _check_epoch_shape(self.policy, r)
+                self.policy.authorise(r.digest(), r.sigs)
+            except GroupError:
+                continue                                         # garbled or forged: not an answer
+            valid.append(r)
+        if len({r.epoch for r in valid}) > 1:
+            raise GroupError("quorum replies are for different epochs")
+        distinct = list({r.digest(): r for r in valid}.values())
+        if len(distinct) > 1:
+            proof = ForkProof.of(distinct[0], distinct[1])        # both already verified above
+            self.ingest_fork(proof)
+            return proof
+        if len(valid) < q:
+            raise QuorumIncomplete(f"{len(valid)} of {q} replicas returned the epoch record")
+        return self.ingest_epoch(distinct[0])
 
     def seal(self, plaintext: bytes) -> DataRecord:
         e = self.current

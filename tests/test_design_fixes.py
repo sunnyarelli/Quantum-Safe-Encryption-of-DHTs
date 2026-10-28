@@ -3,8 +3,8 @@ import copy
 
 import pytest
 
-from acdht.group import (AdminSigner, Agent, GroupAdmin, GroupError, GroupView, StorageNode,
-                         proposer_for)
+from acdht.group import (AdminSigner, Agent, GroupAdmin, GroupError, GroupView, QuorumIncomplete,
+                         StorageNode, proposer_for)
 
 
 def group(n_members=3, **kw):
@@ -159,3 +159,57 @@ def test_equivocation_needs_colluders_and_names_them():
     node.put_epoch(rec_a)
     proof = node.put_epoch(rec_b)
     assert proof.verify(ga.policy) == frozenset({lead, colluder})
+
+
+# 5. Strict quorum read ----------------------------------------------------------------------
+
+def forked_epoch(ga):
+    """Two validly signed, different records for epoch 1 (an equivocating administrator)."""
+    return ga.build_epoch(), ga.build_epoch()
+
+
+def test_quorum_accepts_only_when_all_q_replicas_agree():
+    ga, (alice, *_), e0 = group()
+    view = GroupView(alice, ga.policy)
+    assert view.ingest_quorum([e0, e0, e0], q=3) is None
+    assert view.current == 0
+
+
+def test_quorum_withholding_replica_only_delays_acceptance():
+    ga, (alice, *_), e0 = group()
+    view = GroupView(alice, ga.policy)
+    with pytest.raises(QuorumIncomplete):
+        view.ingest_quorum([e0, None, None], q=3)
+    assert view.current == -1                                  # nothing accepted yet
+    view.ingest_quorum([e0, e0, e0], q=3)                      # retry
+    assert view.current == 0
+
+
+def test_quorum_garbled_reply_does_not_count():
+    ga, (alice, *_), e0 = group()
+    view = GroupView(alice, ga.policy)
+    bad = e0.__class__(**{**e0.__dict__, "sigs": ((0, bytes(len(e0.sigs[0][1]))),)})
+    with pytest.raises(QuorumIncomplete):
+        view.ingest_quorum([e0, e0, bad], q=3)
+    assert view.current == -1
+
+
+def test_quorum_split_view_yields_fork_proof_and_refuses_key():
+    ga, (alice, *_), e0 = group()
+    view = GroupView(alice, ga.policy)
+    view.ingest_epoch(e0)
+    a, b = forked_epoch(ga)
+    proof = view.ingest_quorum([a, a, b], q=3)
+    assert proof is not None and proof.verify(ga.policy) == frozenset({0})
+    assert 1 in view.forked and view.current == 0              # the forked key is never used
+
+
+def test_quorum_detects_fork_against_a_record_already_held():
+    ga, (alice, *_), e0 = group()
+    view = GroupView(alice, ga.policy)
+    view.ingest_epoch(e0)
+    a, b = forked_epoch(ga)
+    view.ingest_epoch(a)                                       # accepted earlier from one replica
+    assert view.current == 1
+    view.ingest_quorum([b, a, a], q=3)
+    assert 1 in view.forked and view.current == 0
