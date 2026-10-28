@@ -223,7 +223,7 @@ def test_fork_detected_by_storage_and_members(group):
     vb.ingest_epoch(a)
     assert vb.ingest_epoch(b) is not None and 1 in vb.forked
     with pytest.raises(GroupError, match="forked"):
-        node.put_data(g.DataRecord(ga.group_id, 1, os.urandom(16), b""))
+        node.put_data(g.DataRecord(ga.group_id, 1, os.urandom(16), bytes(32)))
 
 
 def test_fork_culprits_follow_quorum_intersection():

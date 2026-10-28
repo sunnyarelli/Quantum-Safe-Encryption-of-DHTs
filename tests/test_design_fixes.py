@@ -213,3 +213,45 @@ def test_quorum_detects_fork_against_a_record_already_held():
     assert view.current == 1
     view.ingest_quorum([b, a, a], q=3)
     assert 1 in view.forked and view.current == 0
+
+
+# 6. Review regressions ------------------------------------------------------------------------
+
+def test_anonymous_group_admin_holds_keys_and_grants_history():
+    ga, members, e0 = group(2, anonymous=True)
+    assert ga.view.current == 0                                # admin finds its own anonymous wrap
+    joiner = Agent()
+    grant = ga.add(joiner.card, history=True)
+    view = GroupView(joiner, ga.policy, anonymous=True)
+    view.ingest_epoch(e0)
+    view.ingest_grant(grant)
+    assert view.current == 0
+
+
+def test_refresh_ignores_a_forged_reply_but_does_not_report_fresh():
+    ga, (alice, *_), e0 = group()
+    view = GroupView(alice, ga.policy)
+    view.ingest_epoch(e0)
+    e1 = ga.build_epoch()
+    forged = e1.__class__(**{**e1.__dict__, "sigs": ((0, bytes(len(e1.sigs[0][1]))),)})
+    assert view.refresh([None, None, forged]) is False         # no exception: one replica cannot block
+    assert view.current == 0                                   # and the forged record is not used
+
+
+def test_remove_non_member_is_a_group_error():
+    ga, _, _ = group()
+    with pytest.raises(GroupError, match="not a member"):
+        ga.remove(b"\0" * 32)
+
+
+def test_storage_node_refuses_malformed_data_records():
+    from acdht.group import DataRecord
+    ga, (alice, *_), e0 = group()
+    node = StorageNode()
+    node.put_policy(ga.policy)
+    node.put_epoch(e0)
+    with pytest.raises(GroupError, match="malformed"):
+        node.put_data(DataRecord(ga.group_id, 0, b"", b""))
+    view = GroupView(alice, ga.policy)
+    view.ingest_epoch(e0)
+    node.put_data(view.seal(b"ok"))                            # a well-formed record is still stored

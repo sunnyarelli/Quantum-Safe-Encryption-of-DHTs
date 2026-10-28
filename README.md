@@ -38,7 +38,7 @@ Network-wide storage, 10,000 × 1 KiB records, replication 5 (`python -m acdht.s
 | 500 | 2,853 MB | 30,053 MB | **84.4 MB** |
 
 (Group epochs include post-quantum signatures on key distribution.) Native costs: seal/open a
-1 KiB record in about 15 µs; a 1,000-member epoch is created in 0.2 s and validated by a storage node in 11 ms.
+1 KiB record in about 9–14 µs; a 1,000-member epoch is created in 0.2 s and validated by a storage node in 11 ms.
 
 Migration (synthetic 200-epoch legacy corpus): with a 10 % re-encryption budget, exposure-ordered
 planning removes **37.9 %** of modelled harvest exposure, against 11.5 % / 7.0 % / 8.4 % for
@@ -51,7 +51,7 @@ Reproduce everything: `python code/reproduce.py` (pinned versions in `requiremen
 
 ```
 acdht/  pqaudit/  amx/      code
-tests/                      69 tests (pytest + hypothesis property tests)
+tests/                      73 tests (pytest + hypothesis property tests)
 bench/                      benchmarks and generated results (*.md)
 testbed/                    multi-process fork-detection testbed (TCP, delay/loss/churn)
 transport-probe/            Rust probe + decoder: negotiated TLS group observed on the wire

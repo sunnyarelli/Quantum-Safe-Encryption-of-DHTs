@@ -381,6 +381,8 @@ class StorageNode:
         return True
 
     def put_data(self, rec: DataRecord):
+        if len(rec.group_id) != 16 or len(rec.nonce) != 16 or len(rec.ciphertext) < TAG:
+            raise GroupError("malformed data record")
         if (rec.group_id, rec.epoch) not in self.epochs:
             raise GroupError("data record refers to an unknown epoch")
         if (rec.group_id, rec.epoch) in self.forks:
@@ -471,11 +473,21 @@ class GroupView:
 
         Sealing under a superseded epoch would expose the record to members removed in the newer
         epoch, and the ciphertext reaches every replica it is sent to, including malicious ones,
-        before an honest replica can refuse it. The check must therefore precede sealing."""
-        newer = [r for r in replies if r is not None]
-        for r in newer:
-            self.ingest_epoch(r)
-        return not newer
+        before an honest replica can refuse it. The check must therefore precede sealing.
+
+        A reply that is not a validly signed record for this group (a garbled or forged answer
+        from a malicious replica) is ignored rather than raised, so one replica cannot block
+        sealing; it still makes the check fail, because that replica has not confirmed freshness."""
+        fresh = True
+        for r in replies:
+            if r is None:
+                continue
+            fresh = False
+            try:
+                self.ingest_epoch(r)
+            except GroupError:
+                continue
+        return fresh
 
     def ingest_quorum(self, replies: Sequence[Optional[EpochRecord]], q: int) -> Optional[ForkProof]:
         """Strict quorum read of one epoch slot: `replies` holds what the storage nodes returned
@@ -551,7 +563,7 @@ class GroupAdmin:
         self.group_id = self.policy.group_id
         self.members: Dict[bytes, Card] = {}
         self.records: List[EpochRecord] = []
-        self.view = GroupView(admins[0], self.policy)
+        self.view = GroupView(admins[0], self.policy, anonymous=anonymous)
 
     def sign(self, digest: bytes, signers: Optional[Sequence[int]] = None):
         idx = range(self.policy.threshold) if signers is None else signers
@@ -598,7 +610,8 @@ class GroupAdmin:
         return self._new_epoch()
 
     def remove(self, member_id: bytes) -> EpochRecord:
-        self.members.pop(member_id)
+        if self.members.pop(member_id, None) is None:
+            raise GroupError("not a member")
         return self._new_epoch()
 
     def migrate(self, suite: int) -> EpochRecord:
