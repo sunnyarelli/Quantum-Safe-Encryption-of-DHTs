@@ -229,13 +229,15 @@ fn main() {
         rng.fill(&mut nonce).unwrap();
         // record key derivation is part of every seal and open, as in the prototype
         let rk = |nonce: &[u8; 16]| hkdf(&key, &[b"record".as_ref(), &group, &1u32.to_be_bytes(), nonce].concat());
+        // associated data is the record header, as in the prototype: "ACD1" || G || e || nonce
+        let hdr = |nonce: &[u8; 16]| [b"ACD1".as_ref(), &group, &1u32.to_be_bytes(), nonce].concat();
         let mut rec = Vec::new();
         let t_seal = median_ms(1001, || {
             rng.fill(&mut nonce).unwrap();
-            rec = seal(&rk(&nonce), &nonce, &payload)
+            rec = seal(&rk(&nonce), &hdr(&nonce), &payload)
         }) * 1e3;
         let t_open = median_ms(1001, || {
-            open(&rk(&nonce), &nonce, &rec).unwrap();
+            open(&rk(&nonce), &hdr(&nonce), &rec).unwrap();
         }) * 1e3;
         println!("| create epoch | {n} | {t_create:.2} | {bytes} |");
         println!("| member verify + unwrap | {n} | {t_member:.3} | — |");

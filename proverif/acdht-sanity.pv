@@ -60,14 +60,15 @@ query m1: pkey, m2: pkey, r: bitstring, k1: key, k2: key;
 query a: spkey; event(Blame(a)) ==> event(Corrupt(a)).
 
 (* Honest administrator: a fresh epoch slot per session, so it signs one digest per slot. *)
-let Admin(ska: sskey, G: bitstring, pxA: pkey, pmA: pkey, pxB: pkey, pmB: pkey) =
+let Admin(ska: sskey, G: bitstring, idA: bitstring, pxA: pkey, pmA: pkey,
+          idB: bitstring, pxB: pkey, pmB: pkey) =
   new e: bitstring;
   new ke: key;
   let hdr = (G, e, commit(G, e, ke)) in
   new rxA: rand; new rmA: rand; new rxB: rand; new rmB: rand;
-  let wA = wrapk(kdf(combine(ssX(pxA, rxA), ssM(pmA, rmA)), hdr), hdr, ke) in
-  let wB = wrapk(kdf(combine(ssX(pxB, rxB), ssM(pmB, rmB)), hdr), hdr, ke) in
-  let entries = ((ctX(pxA, rxA), ctM(pmA, rmA), wA), (ctX(pxB, rxB), ctM(pmB, rmB), wB)) in
+  let wA = wrapk(kdf(combine(ssX(pxA, rxA), ssM(pmA, rmA)), (hdr, idA)), (hdr, idA), ke) in
+  let wB = wrapk(kdf(combine(ssX(pxB, rxB), ssM(pmB, rmB)), (hdr, idB)), (hdr, idB), ke) in
+  let entries = ((idA, ctX(pxA, rxA), ctM(pmA, rmA), wA), (idB, ctX(pxB, rxB), ctM(pmB, rmB), wB)) in
   let d = (hdr, h(entries)) in
   out(c, (hdr, entries, sign(ska, d)));
   new n: bitstring;
@@ -75,11 +76,11 @@ let Admin(ska: sskey, G: bitstring, pxA: pkey, pmA: pkey, pxB: pkey, pmB: pkey) 
 
 (* Member: checks the administrator's signature on (header, entries hash), unwraps its own entry
    and accepts the key only if it matches the commitment in the header. *)
-let Member(skx: skey, skm: skey, spka: spkey, G: bitstring) =
+let Member(id: bitstring, skx: skey, skm: skey, spka: spkey, G: bitstring) =
   in(c, (hdr: bitstring, eh: bitstring, sig: bitstring, cx: bitstring, cm: bitstring, w: bitstring));
   if checksign(spka, (hdr, eh), sig) = (hdr, eh) then
   let (=G, e: bitstring, cm_: bitstring) = hdr in
-  let k = unwrapk(kdf(combine(decX(skx, cx), decM(skm, cm)), hdr), hdr, w) in
+  let k = unwrapk(kdf(combine(decX(skx, cx), decM(skm, cm)), (hdr, id)), (hdr, id), w) in
   if commit(G, e, k) = cm_ then
   event Accept(pkM(skm), hdr, k).
 
@@ -97,13 +98,13 @@ let Node(spka: spkey) =
 process
   new skA: sskey; new skZ: sskey;
   new sxA: skey; new smA: skey; new sxB: skey; new smB: skey;
-  new G: bitstring;
-  out(c, (G, spk(skA), spk(skZ), pkX(sxA), pkM(smA), pkX(sxB), pkM(smB)));
+  new G: bitstring; new idA: bitstring; new idB: bitstring;
+  out(c, (G, idA, idB, spk(skA), spk(skZ), pkX(sxA), pkM(smA), pkX(sxB), pkM(smB)));
   out(c, (sxA, sxB, smA, smB));                    (* SANITY: both KEM components broken *)
   (
-      (!Admin(skA, G, pkX(sxA), pkM(smA), pkX(sxB), pkM(smB)))
+      (!Admin(skA, G, idA, pkX(sxA), pkM(smA), idB, pkX(sxB), pkM(smB)))
     | (event Corrupt(spk(skZ)); out(c, skZ))       (* a second administrator is corrupted *)
-    | (!Member(sxA, smA, spk(skA), G)) | (!Member(sxA, smA, spk(skZ), G))
-    | (!Member(sxB, smB, spk(skA), G)) | (!Member(sxB, smB, spk(skZ), G))
+    | (!Member(idA, sxA, smA, spk(skA), G)) | (!Member(idA, sxA, smA, spk(skZ), G))
+    | (!Member(idB, sxB, smB, spk(skA), G)) | (!Member(idB, sxB, smB, spk(skZ), G))
     | (!Node(spk(skA))) | (!Node(spk(skZ)))
   )

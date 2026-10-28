@@ -24,3 +24,10 @@ Run with ProVerif 2.05 (https://bblanche.gitlabpages.inria.fr/proverif/):
 
 Scope: symbolic (Dolev–Yao) model; hashes are free constructors, so collision resistance is assumed,
 and the one-digest-per-slot rule is modelled by a fresh slot per honest signing session.
+The wrap key and its associated data bind the header and the member identifier, as in the code
+(`KEK = HKDF(ss, "wrap" || H(hdr || id_m))`). Simplifications relative to the code: the header holds
+only the group, epoch and commitment (no suite identifiers, policy hash or chain link, so suite
+pinning and chaining are not covered); one administrator signs each record, so accountability is
+checked for a threshold of 1, not the 2k - n bound of the paper's theorem; members do not re-check
+that their entry is in the signed entry hash (the code does, so the model is conservative there);
+history grants, KEM rotation, anonymous wraps and quorum reads are not modelled.
