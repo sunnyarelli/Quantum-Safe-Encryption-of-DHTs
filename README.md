@@ -23,9 +23,9 @@ quantum computer exists. This project provides:
 **Fork detection** (`python -m acdht.fork_sim --large`, real signed records, 100 members, 100 runs per row):
 proofs reach every replica within 3.4 gossip rounds on average for up to 20 replicas (2.0–4.2 at 50).
 **Testbed** (`python -m testbed.sweep`, one OS process per node and member, TCP, injected delay/loss/churn):
-strict quorum reads (q = 3) cut acceptance of an equivocated key from 51 % to 14 % on a lossy network.
+strict quorum reads (q = 3) cut acceptance of an equivocated key from 56 % to 24 % on a lossy network (20 runs per row).
 The first, lenient rule (`python -m testbed.sweep --lenient`, `bench/testbed-lenient.md`) accepted more
-often with q = 3 than with q = 1 under harsh conditions (71 % against 67 %).
+often with q = 3 than with q = 1 under harsh conditions (74 % against 58 %).
 
 **Design review** (`tests/test_design_fixes.py`, `bench/design-fixes.md`): freshness check before sealing
 and a storage-node stale-epoch rule; optional anonymous wraps; member KEM key rotation for

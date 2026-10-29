@@ -27,10 +27,10 @@ STEPS = [
                                     *map(str, sorted((ROOT / "transport-probe" / "captures").glob("*.txt")))],
      "bench/transport-probe.md"),
     ("figures and drawings", [PY, str(REPO / "papers" / "figures" / "make_figures.py")], "bench/figures.md"),
-    # slow steps (about 25, 40 and 10 minutes): run with --full
+    # slow steps (about 25 minutes, 2.5 hours and 50 minutes): run with --full
     ("fork detection, 100 members x 100 runs", [PY, "-m", "acdht.fork_sim", "--large"], "bench/fork-sim-large.md", "full"),
-    ("multi-process testbed", [PY, "-m", "testbed.sweep", "5"], "bench/testbed.md", "full"),
-    ("testbed: lenient against strict quorum reads", [PY, "-m", "testbed.sweep", "--lenient", "5"],
+    ("multi-process testbed", [PY, "-m", "testbed.sweep", "20"], "bench/testbed.md", "full"),
+    ("testbed: lenient against strict quorum reads", [PY, "-m", "testbed.sweep", "--lenient", "20"],
      "bench/testbed-lenient.md", "full"),
     ("paper structure check", [PY, str(REPO / "papers" / "check_tex.py")], None),
     ("paper numbers check", [PY, str(REPO / "papers" / "check_numbers.py")], None),

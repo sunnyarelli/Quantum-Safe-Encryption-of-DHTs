@@ -2,6 +2,7 @@
 
     python -m testbed.sweep [runs]            (writes a Markdown table to stdout)
     python -m testbed.sweep --lenient [runs]  (ablation: lenient against strict quorum reads)
+    python -m testbed.sweep --only=WAN,harsh [runs]   (a subset of the network conditions)
 
 Times are wall-clock seconds from the start of gossip; dividing by the gossip interval (1 s)
 gives intervals comparable with the rounds of `acdht.fork_sim`.
@@ -27,6 +28,16 @@ def ci(xs):
     return f"{m:.2f} ± {half:.2f} (max {max(xs):.2f})"
 
 
+def run_once(*args, **kw):
+    """One run; a start-up failure (a replica not ready before the scenario starts) is retried, not counted."""
+    for attempt in range(3):
+        try:
+            return run(*args, **kw)
+        except RuntimeError as e:
+            print(f"start-up failure, retrying {args} {kw}: {e}", file=sys.stderr, flush=True)
+    raise RuntimeError("start-up failed three times")
+
+
 def lenient_ablation(runs=5):
     """Harsh network, one equivocating replica: the first (lenient) member rule against strict reads."""
     name, delay, loss, churn = CONDITIONS[2]
@@ -34,7 +45,7 @@ def lenient_ablation(runs=5):
     print("| quorum read | rule | members accepted | all members revoked | not converged |")
     print("|---|---|---|---|---|")
     for q, lenient in ((1, False), (3, True), (3, False)):
-        rs = [run(20, 30, "one", q, delay, loss, churn, seed=s, duration=30.0, lenient=lenient)
+        rs = [run_once(20, 30, "one", q, delay, loss, churn, seed=s, duration=30.0, lenient=lenient)
               for s in range(runs)]
         rev = [r["all_members_revoked_s"] / GOSSIP for r in rs if r["all_members_revoked_s"] is not None]
         stuck = sum(r["all_members_revoked_s"] is None for r in rs)
@@ -43,15 +54,19 @@ def lenient_ablation(runs=5):
         print(f"| {q} | {rule} | {acc:.0f} % | {ci(rev)} | {stuck} |", flush=True)
 
 
-def main(runs=5):
+def main(runs=5, only=None, replicas=None):
     print(f"<!-- {runs} runs per row, 30 members, gossip every {GOSSIP:.0f} s, members poll every 3 s; "
           "mean ± 95% CI in gossip intervals -->")
     print("| network | delay (ms) | loss | churn | replicas | split | quorum read "
           "| all replicas hold proof | members accepted | all members revoked | not converged | messages lost |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|")
     for name, delay, loss, churn in CONDITIONS:
+        if only and name not in only:
+            continue
         for R, split, q in CASES:
-            rs = [run(R, 30, split, q, delay, loss, churn, seed=s, duration=30.0) for s in range(runs)]
+            if replicas and R not in replicas:
+                continue
+            rs = [run_once(R, 30, split, q, delay, loss, churn, seed=s, duration=30.0) for s in range(runs)]
             proof = [r["all_replicas_proof_s"] / GOSSIP for r in rs if r["all_replicas_proof_s"] is not None]
             rev = [r["all_members_revoked_s"] / GOSSIP for r in rs if r["all_members_revoked_s"] is not None]
             acc = [100 * r["accepted_fraction"] for r in rs]
@@ -64,5 +79,11 @@ def main(runs=5):
 
 
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if a != "--lenient"]
-    (lenient_ablation if "--lenient" in sys.argv else main)(int(args[0]) if args else 5)
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    runs = int(args[0]) if args else 5
+    only = [a.split("=", 1)[1].split(",") for a in sys.argv[1:] if a.startswith("--only=")]
+    reps = [[int(r) for r in a.split("=", 1)[1].split(",")] for a in sys.argv[1:] if a.startswith("--replicas=")]
+    if "--lenient" in sys.argv:
+        lenient_ablation(runs)
+    else:
+        main(runs, only[0] if only else None, reps[0] if reps else None)
