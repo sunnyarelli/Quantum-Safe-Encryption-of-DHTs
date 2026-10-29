@@ -246,6 +246,18 @@ def test_fork_proof_rejects_non_forks(group):
         g.ForkProof.of(a, a).verify(ga.policy)
 
 
+def test_two_grants_are_not_a_fork(group):
+    # Two honest grants for one joiner share type tag, group and the joiner id's first bytes;
+    # dressed up as a fork proof they must not name the administrators who signed them.
+    ga, *_ = group
+    card = Agent().card
+    x, y = ga.add(card), ga.add(card)
+    dx, dy = x.digest(), y.digest()
+    proof = g.ForkProof(dx[:-32], dx[-32:], x.sigs, dy[:-32], dy[-32:], y.sigs)
+    with pytest.raises(GroupError, match="not epoch records"):
+        proof.verify(ga.policy)
+
+
 # ---------------------------------------------------------------- sizes
 
 def test_size_formulas_match_records(group):

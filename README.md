@@ -21,9 +21,11 @@ quantum computer exists. This project provides:
 +2.7 % storage at 20 readers and +10.7 % at 100 (+48.5 % at 500).
 
 **Fork detection** (`python -m acdht.fork_sim --large`, real signed records, 100 members, 100 runs per row):
-proofs reach every replica within 3.4 gossip rounds on average for up to 20 replicas (4.2 at 50).
+proofs reach every replica within 3.4 gossip rounds on average for up to 20 replicas (2.0–4.2 at 50).
 **Testbed** (`python -m testbed.sweep`, one OS process per node and member, TCP, injected delay/loss/churn):
 strict quorum reads (q = 3) cut acceptance of an equivocated key from 51 % to 14 % on a lossy network.
+The first, lenient rule (`python -m testbed.sweep --lenient`, `bench/testbed-lenient.md`) accepted more
+often with q = 3 than with q = 1 under harsh conditions (71 % against 67 %).
 
 **Design review** (`tests/test_design_fixes.py`, `bench/design-fixes.md`): freshness check before sealing
 and a storage-node stale-epoch rule; optional anonymous wraps; member KEM key rotation for
@@ -51,7 +53,7 @@ Reproduce everything: `python code/reproduce.py` (pinned versions in `requiremen
 
 ```
 acdht/  pqaudit/  amx/      code
-tests/                      82 tests (pytest + hypothesis property tests)
+tests/                      83 tests (pytest + hypothesis property tests)
 bench/                      benchmarks and generated results (*.md)
 testbed/                    multi-process fork-detection testbed (TCP, delay/loss/churn)
 transport-probe/            Rust probe + decoder: negotiated TLS group observed on the wire

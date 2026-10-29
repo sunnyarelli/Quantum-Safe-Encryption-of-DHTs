@@ -318,6 +318,11 @@ class ForkProof:
 
     def verify(self, policy: PolicyRecord) -> FrozenSet[int]:
         """Returns the administrators who signed both records (the culprits)."""
+        # Both must be epoch-record digests: two honest grants for one joiner share their first
+        # 24 bytes too, and must not pass as a fork that names honest administrators.
+        for hdr, wh in ((self.a_header, self.a_wraps_hash), (self.b_header, self.b_wraps_hash)):
+            if len(hdr) != EPOCH_HEADER_LEN or hdr[:4] != b"ACE2" or len(wh) != 32:
+                raise GroupError("fork proof records are not epoch records")
         if self.a_header[:24] != self.b_header[:24] or self.a_header[4:20] != policy.group_id:
             raise GroupError("fork proof records are not for the same group and epoch")
         da, db = self.a_header + self.a_wraps_hash, self.b_header + self.b_wraps_hash
@@ -327,7 +332,8 @@ class ForkProof:
 
 
 DATA_OVERHEAD = 4 + 16 + 4 + 16 + TAG  # magic, group id, epoch, nonce, tag = 56
-EPOCH_FIXED = 4 + 16 + 4 + 1 + 1 + 32 + 32 + 32 + 1  # header + signature count = 123
+EPOCH_HEADER_LEN = 4 + 16 + 4 + 1 + 1 + 32 + 32 + 32  # = 122
+EPOCH_FIXED = EPOCH_HEADER_LEN + 1  # header + signature count = 123
 
 
 def record_key(group_id: bytes, epoch: int, epoch_key: bytes, nonce: bytes) -> bytes:

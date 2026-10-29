@@ -2,6 +2,7 @@
 
     python -m testbed.testbed run [--replicas 10] [--members 30] [--split even|one] [--quorum 1]
                                   [--delay-ms 20 150] [--loss 0.05] [--churn 0.1] [--seed 0]
+                                  [--lenient]
 
 Every storage node and every member is a separate OS process with its own TCP endpoint on
 127.0.0.1. Records travel as their `to_bytes` encodings and are decoded and validated by the
@@ -14,6 +15,8 @@ connections and does not gossip, and it keeps its store when it returns.
 Nodes run push-pull anti-entropy with one random peer every GOSSIP seconds. Members fetch the
 (G, 1) slot from `quorum` home replicas every POLL seconds with random phase, exactly as in
 `acdht.fork_sim`, so wall-clock times divided by GOSSIP are comparable with its rounds.
+Members use strict quorum reads; `lenient` restores the first implementation, which accepted
+a key when every reply that arrived agreed, even if loss or downtime left fewer than q.
 """
 import argparse
 import asyncio
@@ -190,6 +193,7 @@ async def member_main(sc, idx):
     e0 = bytes.fromhex(sc["e0"])
     view.ingest_epoch(decode_epoch(e0, sc["e0_wraps"]))
     home = [sc["node_ports"][i] for i in sc["homes"][idx]]
+    need = 1 if sc.get("lenient") else len(home)
     t0 = sc["t0"]
     accepted = revoked = None
     await asyncio.sleep(max(0.0, t0 - time.time()) + rng.uniform(0, POLL))
@@ -214,8 +218,9 @@ async def member_main(sc, idx):
                 view.ingest_epoch(a)
                 view.ingest_epoch(b)                 # derives and applies the fork proof
                 revoked = now
-            elif SLOT_EPOCH not in view.epochs and sum(r is not None for r, _ in states) >= len(home):
+            elif SLOT_EPOCH not in view.epochs and sum(r is not None for r, _ in states) >= need:
                 # strict quorum read: accept only once all q home replicas answered and agree
+                # (lenient: once at least one answered and all answers agree)
                 view.ingest_epoch(next(iter(recs.values())))
                 if SLOT_EPOCH in view.keys:
                     accepted = now
@@ -251,7 +256,7 @@ async def put_initial(sc, records_for):
 
 
 def run(replicas=10, members=30, split="even", quorum=1, delay_ms=(20, 150), loss=0.05, churn=0.1,
-        seed=0, duration=40.0):
+        seed=0, duration=40.0, lenient=False):
     rng = random.Random(seed)
     admin = Agent()
     agents = [Agent() for _ in range(members)]
@@ -263,7 +268,7 @@ def run(replicas=10, members=30, split="even", quorum=1, delay_ms=(20, 150), los
           "member_seeds": [a.seed.hex() for a in agents], "node_ports": free_ports(replicas),
           "homes": [rng.sample(range(replicas), quorum) for _ in agents],
           "delay_ms": list(delay_ms), "loss": loss, "churn": churn, "seed": seed,
-          "duration": duration, "t0": time.time() + START_SLACK}
+          "duration": duration, "lenient": lenient, "t0": time.time() + START_SLACK}
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "scenario.json"
         path.write_text(json.dumps(sc))
@@ -286,7 +291,7 @@ def run(replicas=10, members=30, split="even", quorum=1, delay_ms=(20, 150), los
     revoke_t = [o["revoked"] for o in mems]
     sent = sum(o["sent"] for o in out)
     return {
-        "replicas": replicas, "members": members, "split": split, "quorum": quorum,
+        "replicas": replicas, "members": members, "split": split, "quorum": quorum, "lenient": lenient,
         "delay_ms": list(delay_ms), "loss": loss, "churn": churn, "seed": seed,
         "all_replicas_proof_s": max(proof_t) if None not in proof_t else None,
         "accepted_fraction": sum(o["accepted"] is not None for o in mems) / members,
@@ -313,6 +318,7 @@ def main(argv=None):
     p.add_argument("--churn", type=float, default=0.1)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--duration", type=float, default=40.0)
+    p.add_argument("--lenient", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "node":
         asyncio.run(node_main(load_scenario(a.scenario), a.index))
@@ -320,7 +326,7 @@ def main(argv=None):
         asyncio.run(member_main(load_scenario(a.scenario), a.index))
     else:
         print(json.dumps(run(a.replicas, a.members, a.split, a.quorum, tuple(a.delay_ms), a.loss,
-                             a.churn, a.seed, a.duration)))
+                             a.churn, a.seed, a.duration, a.lenient)))
 
 
 if __name__ == "__main__":

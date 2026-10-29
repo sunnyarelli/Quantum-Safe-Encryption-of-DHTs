@@ -1,6 +1,7 @@
 """Testbed sweep: fork detection over real sockets under three network conditions.
 
-    python -m testbed.sweep [runs]        (writes a Markdown table to stdout)
+    python -m testbed.sweep [runs]            (writes a Markdown table to stdout)
+    python -m testbed.sweep --lenient [runs]  (ablation: lenient against strict quorum reads)
 
 Times are wall-clock seconds from the start of gossip; dividing by the gossip interval (1 s)
 gives intervals comparable with the rounds of `acdht.fork_sim`.
@@ -26,6 +27,22 @@ def ci(xs):
     return f"{m:.2f} ± {half:.2f} (max {max(xs):.2f})"
 
 
+def lenient_ablation(runs=5):
+    """Harsh network, one equivocating replica: the first (lenient) member rule against strict reads."""
+    name, delay, loss, churn = CONDITIONS[2]
+    print(f"<!-- {runs} runs per row, {name} network, 20 replicas, one equivocating replica, 30 members -->")
+    print("| quorum read | rule | members accepted | all members revoked | not converged |")
+    print("|---|---|---|---|---|")
+    for q, lenient in ((1, False), (3, True), (3, False)):
+        rs = [run(20, 30, "one", q, delay, loss, churn, seed=s, duration=30.0, lenient=lenient)
+              for s in range(runs)]
+        rev = [r["all_members_revoked_s"] / GOSSIP for r in rs if r["all_members_revoked_s"] is not None]
+        stuck = sum(r["all_members_revoked_s"] is None for r in rs)
+        acc = statistics.mean(100 * r["accepted_fraction"] for r in rs)
+        rule = "(same for q = 1)" if q == 1 else ("lenient (first implementation)" if lenient else "strict")
+        print(f"| {q} | {rule} | {acc:.0f} % | {ci(rev)} | {stuck} |", flush=True)
+
+
 def main(runs=5):
     print(f"<!-- {runs} runs per row, 30 members, gossip every {GOSSIP:.0f} s, members poll every 3 s; "
           "mean ± 95% CI in gossip intervals -->")
@@ -47,4 +64,5 @@ def main(runs=5):
 
 
 if __name__ == "__main__":
-    main(int(sys.argv[1]) if len(sys.argv) > 1 else 5)
+    args = [a for a in sys.argv[1:] if a != "--lenient"]
+    (lenient_ablation if "--lenient" in sys.argv else main)(int(args[0]) if args else 5)
