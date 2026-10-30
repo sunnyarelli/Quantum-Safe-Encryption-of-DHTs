@@ -54,8 +54,8 @@ def lenient_ablation(runs=5):
         print(f"| {q} | {rule} | {acc:.0f} % | {ci(rev)} | {stuck} |", flush=True)
 
 
-def main(runs=5, only=None, replicas=None):
-    print(f"<!-- {runs} runs per row, 30 members, gossip every {GOSSIP:.0f} s, members poll every 3 s; "
+def main(runs=5, only=None, replicas=None, duration=30.0):
+    print(f"<!-- {runs} runs per row, {duration:.0f} s per run, 30 members, gossip every {GOSSIP:.0f} s, members poll every 3 s; "
           "mean ± 95% CI in gossip intervals -->")
     print("| network | delay (ms) | loss | churn | replicas | split | quorum read "
           "| all replicas hold proof | members accepted | all members revoked | not converged | messages lost |")
@@ -66,7 +66,7 @@ def main(runs=5, only=None, replicas=None):
         for R, split, q in CASES:
             if replicas and R not in replicas:
                 continue
-            rs = [run_once(R, 30, split, q, delay, loss, churn, seed=s, duration=30.0) for s in range(runs)]
+            rs = [run_once(R, 30, split, q, delay, loss, churn, seed=s, duration=duration) for s in range(runs)]
             proof = [r["all_replicas_proof_s"] / GOSSIP for r in rs if r["all_replicas_proof_s"] is not None]
             rev = [r["all_members_revoked_s"] / GOSSIP for r in rs if r["all_members_revoked_s"] is not None]
             acc = [100 * r["accepted_fraction"] for r in rs]
@@ -86,4 +86,5 @@ if __name__ == "__main__":
     if "--lenient" in sys.argv:
         lenient_ablation(runs)
     else:
-        main(runs, only[0] if only else None, reps[0] if reps else None)
+        dur = [float(a.split("=", 1)[1]) for a in sys.argv[1:] if a.startswith("--duration=")]
+        main(runs, only[0] if only else None, reps[0] if reps else None, dur[0] if dur else 30.0)
