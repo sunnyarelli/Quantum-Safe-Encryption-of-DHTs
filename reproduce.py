@@ -26,6 +26,7 @@ STEPS = [
     ("handshake capture analysis", [PY, "transport-probe/analyse.py",
                                     *map(str, sorted((ROOT / "transport-probe" / "captures").glob("*.txt")))],
      "bench/transport-probe.md"),
+    ("planner sensitivity", [PY, "bench/planner_sensitivity.py"], "bench/planner-sensitivity.md"),
     ("figures and drawings", [PY, str(REPO / "papers" / "figures" / "make_figures.py")], "bench/figures.md"),
     # slow steps (about 25 minutes, 2.5 hours, 50 minutes and 75 minutes): run with --full
     ("fork detection, 100 members x 100 runs", [PY, "-m", "acdht.fork_sim", "--large"], "bench/fork-sim-large.md", "full"),
