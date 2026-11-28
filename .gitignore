@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.hypothesis/
+*.egg-info/
+# per-crate ecosystem results stay private; only aggregates are published
+study/private/
+# Rust build output
+bench-rs/target/
+transport-probe/target/

@@ -1,17 +1,16 @@
 """Reproduce every number, table and figure in the evaluation.
 
-    python code/reproduce.py
+    python reproduce.py
 
 Runs the test suite, the native benchmarks, the storage simulation, the Monte
-Carlo harvest validation and the figure generator, writing results to code/bench/.
+Carlo harvest validation and the planner analysis, writing results to bench/.
 """
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent          # code/
-REPO = ROOT.parent                               # repository root
+ROOT = Path(__file__).resolve().parent          # repository root
 PY = sys.executable
 ENV = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8"}
 
@@ -27,7 +26,6 @@ STEPS = [
                                     *map(str, sorted((ROOT / "transport-probe" / "captures").glob("*.txt")))],
      "bench/transport-probe.md"),
     ("planner sensitivity", [PY, "bench/planner_sensitivity.py"], "bench/planner-sensitivity.md"),
-    ("figures and drawings", [PY, str(REPO / "papers" / "figures" / "make_figures.py")], "bench/figures.md"),
     # slow steps (about 25 minutes, 2.5 hours, 50 minutes and 75 minutes): run with --full
     ("fork detection, 100 members x 100 runs", [PY, "-m", "acdht.fork_sim", "--large"], "bench/fork-sim-large.md", "full"),
     ("multi-process testbed", [PY, "-m", "testbed.sweep", "20"], "bench/testbed.md", "full"),
@@ -35,8 +33,6 @@ STEPS = [
      "bench/testbed-lenient.md", "full"),
     ("testbed: harsh network with a 60 s limit", [PY, "-m", "testbed.sweep", "--only=harsh", "--duration=60", "20"],
      "bench/testbed-harsh-60s.md", "full"),
-    ("paper structure check", [PY, str(REPO / "papers" / "check_tex.py")], None),
-    ("paper numbers check", [PY, str(REPO / "papers" / "check_numbers.py")], None),
 ]
 
 

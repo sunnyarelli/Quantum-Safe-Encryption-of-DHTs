@@ -1,6 +1,5 @@
 # Quantum-Safe State Encryption for Agent-Centric DHT Networks
 
-
 Agent-centric peer-to-peer networks replicate every published record to the
 peers nearest its DHT address and can never recall it. Group-shared state sealed with
 X25519 is therefore harvestable by anyone who runs a node, and decryptable once a
@@ -47,7 +46,7 @@ planning removes **37.9 %** of modelled harvest exposure, against 11.5 % / 7.0 %
 oldest-first / largest-first / random. The closed-form harvest model matches a DHT simulation to within
 3.1 percentage points.
 
-Reproduce everything: `python code/reproduce.py` (pinned versions in `requirements-lock.txt`).
+Reproduce everything: `python reproduce.py` (pinned versions in `requirements-lock.txt`).
 
 ## Layout
 
@@ -64,15 +63,15 @@ proverif/                   symbolic protocol model (ProVerif): secrecy, consist
 
 ## Run
 
-From the repository root (the virtual environment stays there):
+From the repository root:
 
-```powershell
+```sh
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".\code[dev]"
-cd code
-..\.venv\Scripts\python.exe -m pytest -q
-..\.venv\Scripts\python.exe -m acdht.sim
-..\.venv\Scripts\python.exe -m pqaudit path\to\cargo\workspace
+. .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+pytest -q
+python -m acdht.sim
+python -m pqaudit path/to/cargo/workspace
 ```
 
 ## Caveats
