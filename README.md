@@ -11,6 +11,8 @@ quantum computer exists. This project provides:
 | `pqaudit/` | Static analyser for Cargo projects that **silently fall back to classical key exchange** (iroh/rustls provider precedence under additive feature unification). Rules PQ001–PQ004; `--resolve` confirms against `cargo metadata`; exits 1 on high findings for CI. |
 | `amx/` | Supporting component: 1-RTT hybrid KEM-authenticated handshake for agent links, plus state capsules. |
 
+**Paper:** S. G. Arelli, *Harvest Now, Decrypt Later in Agent-Centric DHTs: Quantum-Safe State Encryption at Near-Classical Cost*, preprint, Zenodo, 2026. [doi:10.5281/zenodo.24756097](https://doi.org/10.5281/zenodo.24756097)
+
 ## Results
 
 **Ecosystem:** of 178 iroh-based crates on crates.io whose transport policy is determinable,
@@ -78,6 +80,13 @@ python -m pqaudit path/to/cargo/workspace
 
 Research prototype; not independently audited. Python cannot reliably zeroise memory. Agent
 identities and record authorship still use Ed25519 (epoch and grant records use hybrid signatures).
+
+## Citing
+
+If you use this code, please cite the preprint (see also [`CITATION.cff`](CITATION.cff)):
+
+> S. G. Arelli, "Harvest Now, Decrypt Later in Agent-Centric DHTs: Quantum-Safe State Encryption
+> at Near-Classical Cost," preprint, Zenodo, 2026, doi: [10.5281/zenodo.24756097](https://doi.org/10.5281/zenodo.24756097).
 
 ## Licence
 

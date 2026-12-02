@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite the preprint below."
+title: "Quantum-Safe State Encryption for Agent-Centric DHT Networks"
+authors:
+  - family-names: Arelli
+    given-names: Sunny Goud
+    orcid: "https://orcid.org/0009-0005-2144-6065"
+repository-code: "https://github.com/sunnyarelli/Quantum-Safe-Encryption-of-DHTs"
+keywords:
+  - post-quantum cryptography
+  - ML-KEM
+  - ML-DSA
+  - distributed hash tables
+  - harvest now decrypt later
+preferred-citation:
+  type: article
+  title: "Harvest Now, Decrypt Later in Agent-Centric DHTs: Quantum-Safe State Encryption at Near-Classical Cost"
+  authors:
+    - family-names: Arelli
+      given-names: Sunny Goud
+      orcid: "https://orcid.org/0009-0005-2144-6065"
+  doi: "10.5281/zenodo.24756097"
+  url: "https://doi.org/10.5281/zenodo.24756097"
+  publisher:
+    name: Zenodo
+  year: 2026
+  notes: "Preprint"
