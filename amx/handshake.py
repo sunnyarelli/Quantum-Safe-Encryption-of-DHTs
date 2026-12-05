@@ -18,7 +18,6 @@ has the card cached; `inline_static=True` sends the full key instead.
 from .identity import AgentCard, Directory, EphemeralPool, StaticIdentity
 from .primitives import (
     KEM_SIZES,
-    TAG_LEN,
     Policy,
     aead_dec,
     aead_enc,

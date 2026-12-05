@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from acdht.group import (SIG_HYBRID, Agent, Card, DataRecord, GroupAdmin, GroupError, GroupView,
+from acdht.group import (SIG_HYBRID, Agent, Card, GroupAdmin, GroupError, GroupView,
                          PolicyRecord, StorageNode)
 from acdht import wire
 
@@ -56,3 +56,46 @@ def test_card_without_kem_key_is_a_group_error():
     c = Agent().card
     with pytest.raises(GroupError, match="no key for KEM suite"):
         GroupAdmin(Agent()).create([Card(c.sign_pk, c.dsa_pk, {})])
+
+
+def _signed_grant(ga, card, first, last, keys):
+    from dataclasses import replace
+    from acdht.group import GrantRecord, _kem_pk, _wrap
+    base = GrantRecord(ga.group_id, card.id, ga.suite, ga.policy.sig_suite, ga.policy.hash,
+                       first, last, b"", b"")
+    ct, sealed = _wrap(ga.suite, _kem_pk(card, ga.suite), base.header(), keys)
+    rec = replace(base, kem_ct=ct, sealed_keys=sealed)
+    return replace(rec, sigs=ga.sign(rec.digest()))
+
+
+def test_grant_with_empty_or_mismatched_range_is_rejected():
+    admin, carol = Agent(), Agent()
+    ga = GroupAdmin(admin)
+    ga.create([])
+    ga.migrate(ga.suite)                                   # two epochs: 0 and 1
+    view = GroupView(carol, ga.policy)
+    for r in ga.records:
+        view.ingest_epoch(r)
+    k0, k1 = ga.view.keys[0], ga.view.keys[1]
+    with pytest.raises(GroupError, match="no epochs"):
+        view.ingest_grant(_signed_grant(ga, carol.card, 1, 0, b""))
+    with pytest.raises(GroupError, match="key count"):
+        view.ingest_grant(_signed_grant(ga, carol.card, 0, 1, k0))
+    with pytest.raises(GroupError, match="key count"):
+        view.ingest_grant(_signed_grant(ga, carol.card, 0, 0, k0 + k1))
+    assert view.keys == {}
+    view.ingest_grant(_signed_grant(ga, carol.card, 0, 1, k0 + k1))
+    assert view.keys == {0: k0, 1: k1}
+
+
+def test_grant_for_unknown_epoch_accepts_nothing():
+    admin, carol = Agent(), Agent()
+    ga = GroupAdmin(admin)
+    ga.create([])
+    ga.migrate(ga.suite)
+    view = GroupView(carol, ga.policy)
+    view.ingest_epoch(ga.records[0])                       # epoch 1 not fetched yet
+    keys = ga.view.keys[0] + ga.view.keys[1]
+    with pytest.raises(GroupError, match="fetch epoch record 1"):
+        view.ingest_grant(_signed_grant(ga, carol.card, 0, 1, keys))
+    assert view.keys == {}

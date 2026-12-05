@@ -478,10 +478,16 @@ class GroupView:
         if rec.group_id != self.group_id or rec.member_id != self.me.id or rec.policy_hash != self.policy.hash:
             raise GroupError("grant not addressed to this member")
         self.policy.authorise(rec.digest(), rec.sigs)
+        if rec.first > rec.last:
+            raise GroupError("grant covers no epochs")
         blob = _unwrap(self.me.kems(rec.suite), rec.kem_ct, rec.header(), rec.sealed_keys)
-        for i, e in enumerate(range(rec.first, rec.last + 1)):
-            if e not in self.epochs:
-                raise GroupError(f"fetch epoch record {e} before the grant")
+        epochs = range(rec.first, rec.last + 1)
+        if len(blob) != 32 * len(epochs):
+            raise GroupError("grant key count does not match its epoch range")
+        missing = [e for e in epochs if e not in self.epochs]
+        if missing:
+            raise GroupError(f"fetch epoch record {missing[0]} before the grant")
+        for i, e in enumerate(epochs):
             self._accept(e, blob[32 * i:32 * (i + 1)])
 
     def _accept(self, epoch: int, key: bytes):

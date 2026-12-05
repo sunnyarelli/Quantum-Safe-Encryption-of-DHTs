@@ -10,7 +10,7 @@ empirical harvested fraction over time is compared with the closed form
 import bisect
 import random
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import List
 
 RING = 2 ** 32
 

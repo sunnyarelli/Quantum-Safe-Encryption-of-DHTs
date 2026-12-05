@@ -1,7 +1,7 @@
 """Agent identities, agent cards and the windowed ephemeral-key pool."""
 import os
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from .primitives import h, kem_keygen
 
