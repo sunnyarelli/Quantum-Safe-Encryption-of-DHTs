@@ -45,8 +45,9 @@ Network-wide storage, 10,000 × 1 KiB records, replication 5 (`python -m acdht.s
 
 Migration (synthetic 200-epoch legacy corpus): with a 10 % re-encryption budget, exposure-ordered
 planning removes **37.9 %** of modelled harvest exposure, against 11.5 % / 7.0 % / 8.4 % for
-oldest-first / largest-first / random. The closed-form harvest model matches a DHT simulation to within
-3.1 percentage points.
+oldest-first / largest-first / random, and it stays ahead of every naive ordering in all 270 settings of
+`bench/planner_sensitivity.py` (2.1–92.5 points). The planner optimises the *modelled* exposure; the
+simulation validates the harvest part of the model, which tracks it to within 3.1 percentage points.
 
 Reproduce everything: `python reproduce.py` (pinned versions in `requirements-lock.txt`).
 
@@ -54,7 +55,7 @@ Reproduce everything: `python reproduce.py` (pinned versions in `requirements-lo
 
 ```
 acdht/  pqaudit/  amx/      code
-tests/                      83 tests (pytest + hypothesis property tests)
+tests/                      86 tests (pytest + hypothesis property tests)
 bench/                      benchmarks and generated results (*.md)
 testbed/                    multi-process fork-detection testbed (TCP, delay/loss/churn)
 transport-probe/            Rust probe + decoder: negotiated TLS group observed on the wire

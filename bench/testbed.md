@@ -1,4 +1,4 @@
-<!-- 20 runs per row, 30 members, gossip every 1 s, members poll every 3 s; mean ± 95% CI in gossip intervals -->
+<!-- 20 runs per row, 30 members, gossip every 1 s, members poll every 3 s; mean ± 95% CI in gossip intervals over runs that converged -->
 | network | delay (ms) | loss | churn | replicas | split | quorum read | all replicas hold proof | members accepted | all members revoked | not converged | messages lost |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | LAN | 1–5 | 0% | 0% | 10 | even split | 1 | 1.29 ± 0.21 (max 2.49) | 19 % | 3.89 ± 0.23 (max 5.21) | 0 | 0.0% |

@@ -552,10 +552,23 @@ class GroupView:
             raise QuorumIncomplete(f"{len(valid)} of {q} replicas returned the epoch record")
         return self.ingest_epoch(distinct[0])
 
+    @property
+    def newest(self) -> int:
+        """Newest epoch this view knows of, forked or not (-1 if none)."""
+        known = [*self.epochs, *self.forked]
+        return max(known) if known else -1
+
     def seal(self, plaintext: bytes) -> DataRecord:
-        e = self.current
+        """Seal under the newest known epoch only. If that epoch is forked, or this member holds
+        no key for it (for example because it was removed), sealing is refused rather than falling
+        back to an older epoch, whose key members removed later still hold."""
+        e = self.newest
         if e < 0:
             raise GroupError("no epoch key")
+        if e in self.forked:
+            raise GroupError(f"newest epoch {e} is forked; wait for a new epoch before sealing")
+        if e not in self.keys:
+            raise GroupError(f"no key for the newest epoch {e}")
         nonce = os.urandom(16)
         rec = DataRecord(self.group_id, e, nonce, b"")
         ct = ChaCha20Poly1305(record_key(self.group_id, e, self.keys[e], nonce)).encrypt(

@@ -3,9 +3,11 @@
     python -m testbed.sweep [runs]            (writes a Markdown table to stdout)
     python -m testbed.sweep --lenient [runs]  (ablation: lenient against strict quorum reads)
     python -m testbed.sweep --only=WAN,harsh [runs]   (a subset of the network conditions)
+    python -m testbed.sweep --replicas=20 --duration=60 [runs]   (replica counts; seconds per run)
 
 Times are wall-clock seconds from the start of gossip; dividing by the gossip interval (1 s)
-gives intervals comparable with the rounds of `acdht.fork_sim`.
+gives intervals comparable with the rounds of `acdht.fork_sim`. Times are averaged over the runs
+that converged within the run time; the "not converged" column counts the others.
 """
 import statistics
 import sys
@@ -41,7 +43,8 @@ def run_once(*args, **kw):
 def lenient_ablation(runs=5):
     """Harsh network, one equivocating replica: the first (lenient) member rule against strict reads."""
     name, delay, loss, churn = CONDITIONS[2]
-    print(f"<!-- {runs} runs per row, {name} network, 20 replicas, one equivocating replica, 30 members -->")
+    print(f"<!-- {runs} runs per row, {name} network, 20 replicas, one equivocating replica, 30 members; "
+          "times are means over runs that converged -->")
     print("| quorum read | rule | members accepted | all members revoked | not converged |")
     print("|---|---|---|---|---|")
     for q, lenient in ((1, False), (3, True), (3, False)):
@@ -56,7 +59,7 @@ def lenient_ablation(runs=5):
 
 def main(runs=5, only=None, replicas=None, duration=30.0):
     print(f"<!-- {runs} runs per row, {duration:.0f} s per run, 30 members, gossip every {GOSSIP:.0f} s, members poll every 3 s; "
-          "mean ± 95% CI in gossip intervals -->")
+          "mean ± 95% CI in gossip intervals over runs that converged -->")
     print("| network | delay (ms) | loss | churn | replicas | split | quorum read "
           "| all replicas hold proof | members accepted | all members revoked | not converged | messages lost |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|")

@@ -99,3 +99,29 @@ def test_grant_for_unknown_epoch_accepts_nothing():
     with pytest.raises(GroupError, match="fetch epoch record 1"):
         view.ingest_grant(_signed_grant(ga, carol.card, 0, 1, keys))
     assert view.keys == {}
+
+
+def test_seal_never_falls_back_to_an_older_epoch():
+    # Epoch 1 removes bob. If alice learns that epoch 1 is forked, she must not seal under
+    # epoch 0, whose key bob still holds; bob, removed in epoch 1, must not seal under epoch 0 either.
+    admin, alice, bob = Agent(), Agent(), Agent()
+    ga = GroupAdmin(admin)
+    e0 = ga.create([alice.card, bob.card])
+    views = {}
+    for a in (alice, bob):
+        views[a] = GroupView(a, ga.policy)
+        views[a].ingest_epoch(e0)
+    a1 = ga.remove(bob.card.id)
+    ga.records.pop()
+    b1 = ga.build_epoch()                                  # a conflicting record for slot 1
+    views[alice].ingest_epoch(a1)
+    views[alice].ingest_epoch(b1)
+    assert 1 in views[alice].forked and views[alice].current == 0
+    with pytest.raises(GroupError, match="forked"):
+        views[alice].seal(b"x")
+    views[bob].ingest_epoch(a1)
+    with pytest.raises(GroupError, match="no key for the newest epoch 1"):
+        views[bob].seal(b"x")
+    old = GroupView(alice, ga.policy)
+    old.ingest_epoch(e0)
+    assert views[bob].open(old.seal(b"history")) == b"history"   # reading old epochs still works

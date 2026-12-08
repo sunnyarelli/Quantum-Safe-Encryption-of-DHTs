@@ -1,4 +1,4 @@
-<!-- 20 runs per row, harsh network, 20 replicas, one equivocating replica, 30 members -->
+<!-- 20 runs per row, harsh network, 20 replicas, one equivocating replica, 30 members; times are means over runs that converged -->
 | quorum read | rule | members accepted | all members revoked | not converged |
 |---|---|---|---|---|
 | 1 | (same for q = 1) | 58 % | 26.10 ± 1.71 (max 30.31) | 6 |
