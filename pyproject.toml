@@ -19,7 +19,7 @@ dev = ["pytest", "hypothesis", "matplotlib", "python-docx"]
 pqaudit = "pqaudit.__main__:main"
 
 [tool.setuptools]
-packages = ["acdht", "pqaudit", "amx"]
+packages = ["acdht", "pqaudit", "amx", "testbed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
