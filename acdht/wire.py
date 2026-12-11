@@ -46,6 +46,10 @@ def decode_card(buf: bytes) -> Card:
     sign_pk, dsa_pk, kem = r.take(_ED_PK), r.take(_DSA_PK), {}
     while r.i < len(buf):
         suite = r.u8()
+        if kem and suite <= max(kem):
+            # Cards are encoded with suites in increasing order; anything else is a second encoding of
+            # the same card (or a duplicate suite overriding an earlier key) and would hash differently.
+            raise GroupError("KEM suites out of order or repeated in agent card")
         (n,) = struct.unpack(">H", r.take(2))
         kem[suite] = r.take(n)
     return Card(sign_pk, dsa_pk, kem)

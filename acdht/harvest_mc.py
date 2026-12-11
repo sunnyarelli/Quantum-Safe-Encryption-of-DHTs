@@ -34,7 +34,19 @@ def simulate(nodes=2000, records=2000, replication=5, churn=0.3, adversary=0.05,
              years=5, seed=1) -> MCResult:
     rng = random.Random(seed)
     adv = {}
-    ids = sorted(rng.randrange(RING) for _ in range(nodes))
+
+    def fresh_id(taken):
+        # Node ids are unique: a repeated draw is redrawn (rare at 2^32, but it would otherwise share
+        # one adversary flag between two ring positions and break removal).
+        x = rng.randrange(RING)
+        while x in taken:
+            x = rng.randrange(RING)
+        return x
+
+    drawn = set()
+    for _ in range(nodes):
+        drawn.add(fresh_id(drawn))
+    ids = sorted(drawn)
     for i in ids:
         adv[i] = rng.random() < adversary
     addrs = [rng.randrange(RING) for _ in range(records)]
@@ -45,7 +57,7 @@ def simulate(nodes=2000, records=2000, replication=5, churn=0.3, adversary=0.05,
         for _ in range(per_month):
             gone = ids.pop(rng.randrange(len(ids)))
             adv.pop(gone)
-            new = rng.randrange(RING)
+            new = fresh_id(adv)
             bisect.insort(ids, new)
             adv[new] = rng.random() < adversary
         for j, a in enumerate(addrs):

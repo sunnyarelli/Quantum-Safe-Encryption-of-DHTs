@@ -22,3 +22,14 @@ def test_varint_rfc9000_examples():
     for enc, val in (("c2197c5eff14e88c", 151288809941952652), ("9d7f3e7d", 494878333),
                      ("7bbd", 15293), ("25", 37)):
         assert analyse.varint(bytes.fromhex(enc), 0) == (val, len(enc) // 2)
+
+
+def test_crypto_reassembly_survives_overlapping_retransmissions():
+    msg = bytes(range(256)) * 6
+    in_order = {0: [msg[:1000]], 1000: [msg[1000:]]}
+    assert analyse.reassemble(in_order) == msg
+    # a resent sub-range (500..700) must not cut the stream short, nor may a shorter repeat at one offset
+    resent = {0: [msg[:1000], msg[:10]], 500: [msg[500:700]], 1000: [msg[1000:]]}
+    assert analyse.reassemble(resent) == msg
+    # a gap stops the stream at the last contiguous byte
+    assert analyse.reassemble({0: [msg[:100]], 200: [msg[200:]]}) == msg[:100]

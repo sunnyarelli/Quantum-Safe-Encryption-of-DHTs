@@ -144,3 +144,33 @@ def test_malicious_initiator_key_material_is_a_handshake_error(agents, monkeypat
     monkeypatch.undo()
     with pytest.raises(HandshakeError):
         Responder(r_id, d).read_msg1(m1)
+
+
+def test_forged_msg2_does_not_erase_a_shared_ephemeral_window(agents):
+    # Two initiators share one window (max_uses=2). Garbage sent to the first one must not count as
+    # a finished handshake: both genuine replies still complete, and only then is the key erased.
+    a, b = agents[:2]
+    d = Directory()
+    d.add(a.card)
+    pool = EphemeralPool(LEVEL, max_uses=2)
+    i1, i2 = (Initiator(a, b.card, pool, Policy(LEVEL)) for _ in range(2))
+    m1a, m1b = i1.write_msg1(), i2.write_msg1()
+    assert i1.wid == i2.wid
+    m2a, _ = Responder(b, d).read_msg1(m1a)
+    m2b, _ = Responder(b, d).read_msg1(m1b)
+    with pytest.raises(HandshakeError):
+        i1.read_msg2(b"\0" * 10)
+    i1.read_msg2(m2a)
+    i2.read_msg2(m2b)
+    assert pool.windows == {}
+
+
+def test_abandoned_handshake_releases_its_window(agents):
+    a, b = agents[:2]
+    pool = EphemeralPool(LEVEL, max_uses=1)
+    ini = Initiator(a, b.card, pool, Policy(LEVEL))
+    ini.write_msg1()
+    assert len(pool.windows) == 1
+    ini.abandon()
+    ini.abandon()                                         # idempotent
+    assert pool.windows == {}

@@ -3,7 +3,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from .scan import scan_resolved, scan_static, to_json
+from .scan import ResolveError, scan_resolved, scan_static, to_json
 
 
 def main(argv=None) -> int:
@@ -16,7 +16,11 @@ def main(argv=None) -> int:
 
     findings = scan_static(args.root)
     if args.resolve:
-        resolved = scan_resolved(args.root)
+        try:
+            resolved = scan_resolved(args.root)
+        except ResolveError as e:                      # keep the static findings
+            print(f"warning: {e}; skipped --resolve", file=sys.stderr)
+            resolved = []
         if resolved is None:
             print("warning: cargo not found, skipped --resolve", file=sys.stderr)
         else:

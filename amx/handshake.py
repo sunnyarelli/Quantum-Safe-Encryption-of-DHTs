@@ -104,6 +104,7 @@ class Initiator:
             th = h(th, ex_pk)
 
         self.wid, ek_e = self.pool.acquire()
+        self._released = False
         out += [self.wid, ek_e]
         th = h(th, self.wid, ek_e)
 
@@ -142,11 +143,24 @@ class Initiator:
             raise
         except Exception as e:
             raise HandshakeError("msg2 authentication failed") from e
-        finally:
-            self.pool.complete(self.wid)
+        # Only a msg2 that authenticates counts as the end of this handshake. Releasing the window on
+        # a failed msg2 too would let one forged packet erase an ephemeral key that other handshakes
+        # (or this one, when the genuine msg2 follows) still need.
+        self._release()
         th = h(th, conf)
         k_i2r, k_r2i = _split(ck, th)
         return Session(k_i2r, k_r2i, self.peer, th)
+
+
+    def abandon(self):
+        """Give up on this handshake (no valid msg2 arrived) and release its ephemeral window, so
+        the window's secret key can be erased once all its handshakes are done."""
+        self._release()
+
+    def _release(self):
+        if not self._released:
+            self._released = True
+            self.pool.complete(self.wid)
 
 
 class Responder:

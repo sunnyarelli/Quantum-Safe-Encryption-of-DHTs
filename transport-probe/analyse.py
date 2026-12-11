@@ -170,6 +170,17 @@ def parse_hello(stream):
     return mtype, info
 
 
+def reassemble(frames):
+    """Contiguous CRYPTO stream from {offset: [data, ...]}. Frames may repeat or overlap (a
+    retransmission can resend any sub-range); only bytes past the current end are appended."""
+    buf = b""
+    for off in sorted(frames):
+        for data in frames[off]:
+            if off <= len(buf) < off + len(data):
+                buf += data[len(buf) - off:]
+    return buf
+
+
 def analyse(path):
     lines = [l.split() for l in Path(path).read_text().splitlines() if l.strip()]
     dgrams = [(side, bytes.fromhex(h)) for side, h in lines]
@@ -186,13 +197,10 @@ def analyse(path):
                 keys, version = initial_keys(dcid), ver
             payload = decrypt_initial(d, start, pn_off, end, *keys[side])
             for off, data in crypto_frames(payload):
-                streams[side][off] = data
+                streams[side].setdefault(off, []).append(data)
     result = {"version": f"0x{version:08x}" if version is not None else None}
     for side in ("C", "S"):
-        buf, pos = b"", 0
-        for off in sorted(streams[side]):
-            if off <= pos:
-                buf = buf[:off] + streams[side][off]; pos = len(buf)
+        buf = reassemble(streams[side])
         if buf:
             mtype, info = parse_hello(buf)
             result.update(info)

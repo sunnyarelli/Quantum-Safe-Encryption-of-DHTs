@@ -9,6 +9,7 @@ Times are wall-clock seconds from the start of gossip; dividing by the gossip in
 gives intervals comparable with the rounds of `acdht.fork_sim`. Times are averaged over the runs
 that converged within the run time; the "not converged" column counts the others.
 """
+import argparse
 import statistics
 import sys
 
@@ -40,7 +41,7 @@ def run_once(*args, **kw):
     raise RuntimeError("start-up failed three times")
 
 
-def lenient_ablation(runs=5):
+def lenient_ablation(runs=5, duration=30.0):
     """Harsh network, one equivocating replica: the first (lenient) member rule against strict reads."""
     name, delay, loss, churn = CONDITIONS[2]
     print(f"<!-- {runs} runs per row, {name} network, 20 replicas, one equivocating replica, 30 members; "
@@ -48,7 +49,7 @@ def lenient_ablation(runs=5):
     print("| quorum read | rule | members accepted | all members revoked | not converged |")
     print("|---|---|---|---|---|")
     for q, lenient in ((1, False), (3, True), (3, False)):
-        rs = [run_once(20, 30, "one", q, delay, loss, churn, seed=s, duration=30.0, lenient=lenient)
+        rs = [run_once(20, 30, "one", q, delay, loss, churn, seed=s, duration=duration, lenient=lenient)
               for s in range(runs)]
         rev = [r["all_members_revoked_s"] / GOSSIP for r in rs if r["all_members_revoked_s"] is not None]
         stuck = sum(r["all_members_revoked_s"] is None for r in rs)
@@ -81,13 +82,25 @@ def main(runs=5, only=None, replicas=None, duration=30.0):
                   f"| {statistics.mean(acc):.0f} % | {ci(rev)} | {stuck} | {lost:.1%} |", flush=True)
 
 
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(prog="python -m testbed.sweep", description=__doc__.splitlines()[0])
+    ap.add_argument("runs", type=int, nargs="?", default=5, help="runs per table row (default 5)")
+    ap.add_argument("--lenient", action="store_true", help="lenient against strict quorum reads (harsh network only)")
+    ap.add_argument("--only", type=lambda v: v.split(","), help="comma-separated network conditions, e.g. WAN,harsh")
+    ap.add_argument("--replicas", type=lambda v: [int(r) for r in v.split(",")], help="comma-separated replica counts")
+    ap.add_argument("--duration", type=float, default=30.0, help="seconds per run (default 30)")
+    args = ap.parse_args(argv)
+    names = [c[0] for c in CONDITIONS]
+    if args.only and set(args.only) - set(names):
+        ap.error(f"--only takes {', '.join(names)}")
+    if args.lenient and (args.only or args.replicas):
+        ap.error("--lenient always uses the harsh network and 20 replicas; drop --only and --replicas")
+    return args
+
+
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    runs = int(args[0]) if args else 5
-    only = [a.split("=", 1)[1].split(",") for a in sys.argv[1:] if a.startswith("--only=")]
-    reps = [[int(r) for r in a.split("=", 1)[1].split(",")] for a in sys.argv[1:] if a.startswith("--replicas=")]
-    if "--lenient" in sys.argv:
-        lenient_ablation(runs)
+    a = parse_args()
+    if a.lenient:
+        lenient_ablation(a.runs, a.duration)
     else:
-        dur = [float(a.split("=", 1)[1]) for a in sys.argv[1:] if a.startswith("--duration=")]
-        main(runs, only[0] if only else None, reps[0] if reps else None, dur[0] if dur else 30.0)
+        main(a.runs, a.only, a.replicas, a.duration)

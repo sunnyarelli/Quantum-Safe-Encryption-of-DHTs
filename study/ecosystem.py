@@ -66,12 +66,16 @@ def safe_extract(blob: bytes, dest: Path):
     with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tf:
         for m in tf.getmembers():
             p = PurePosixPath(m.name)
-            if not m.isfile() or p.is_absolute() or ".." in p.parts or len(p.parts) < 2:
+            # A backslash or drive colon is a path separator on Windows, so it could step out of dest.
+            if (not m.isfile() or p.is_absolute() or ".." in p.parts or len(p.parts) < 2
+                    or "\\" in m.name or ":" in m.name):
                 continue
             rel = PurePosixPath(*p.parts[1:])
             if not (str(rel) == "Cargo.toml" or rel.suffix == ".rs"):
                 continue
             target = dest.joinpath(*rel.parts)
+            if not target.resolve().is_relative_to(dest.resolve()):
+                continue
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(tf.extractfile(m).read())
 

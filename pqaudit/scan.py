@@ -70,20 +70,25 @@ def _spec(raw, workspace_deps: dict, name: str) -> DepSpec:
     if raw.get("workspace"):
         base = _spec(workspace_deps.get(name, "*"), {}, name)
         # A member cannot re-disable defaults the workspace left on.
-        return DepSpec(base.default_features, base.features | features)
+        return DepSpec(base.default_features or "default" in features, base.features | features)
     default = raw.get("default-features", raw.get("default_features", True))
-    return DepSpec(bool(default), features)
+    # Listing the "default" feature switches the defaults back on, whatever default-features says.
+    return DepSpec(bool(default) or "default" in features, features)
 
 
-def _deps(manifest: dict):
+def _deps(manifest: dict, workspace_deps: dict = None):
     """Yield (package name, raw spec, dependency key) for every normal and build dependency entry,
-    including target-specific ones. The key differs from the package name for renamed dependencies."""
+    including target-specific ones. The key differs from the package name for renamed dependencies;
+    a `workspace = true` entry takes the package name from the workspace's entry for that key."""
+    workspace_deps = workspace_deps or {}
     tables = [manifest.get(t, {}) for t in DEP_TABLES]
     for target in manifest.get("target", {}).values():
         tables += [target.get(t, {}) for t in DEP_TABLES]
     for table in tables:
         for key, raw in table.items():
             name = raw.get("package", key) if isinstance(raw, dict) else key
+            if isinstance(raw, dict) and raw.get("workspace") and isinstance(workspace_deps.get(key), dict):
+                name = workspace_deps[key].get("package", key)
             yield name, raw, key
 
 
@@ -92,7 +97,7 @@ def dep_specs(manifest: dict, workspace_deps: dict):
     tables (normal, build, per-target) gets the union of their features, and its default features
     are on if any entry leaves them on. Also returns the dependency keys each package is listed under."""
     specs, keys = {}, {}
-    for name, raw, key in _deps(manifest):
+    for name, raw, key in _deps(manifest, workspace_deps):
         s = _spec(raw, workspace_deps, key)
         if name in specs:
             s = DepSpec(specs[name].default_features or s.default_features, specs[name].features | s.features)
@@ -153,18 +158,28 @@ _IMPLICIT = re.compile(r"\bEndpoint::builder\s*\(|\bClientConfig::builder\s*\(\s
 _EXPLICIT = re.compile(r"\.crypto_provider\s*\(|builder_with_provider\s*\(")
 
 
+def _workspace_deps(mpath: Path, cache: dict) -> dict:
+    """[workspace.dependencies] of the nearest manifest at or above `mpath` that has a [workspace]
+    table, which is the workspace Cargo uses for that package."""
+    for d in [mpath.parent, *mpath.parent.parents]:
+        cand = d / "Cargo.toml"
+        if cand not in cache:
+            cache[cand] = _load(cand).get("workspace") if cand.exists() else None
+        if cache[cand] is not None:
+            return cache[cand].get("dependencies", {})
+    return {}
+
+
 def scan_static(root: Path):
-    root = Path(root)
+    root = Path(root).resolve()
     findings = []
-    workspace_deps = {}
-    root_manifest = root / "Cargo.toml"
-    if root_manifest.exists():
-        workspace_deps = _load(root_manifest).get("workspace", {}).get("dependencies", {})
+    ws_cache = {}
 
     for mpath in find_manifests(root):
         manifest = _load(mpath)
         if "package" not in manifest:
             continue
+        workspace_deps = _workspace_deps(mpath, ws_cache)
         rel = str(mpath.relative_to(root)).replace("\\", "/")
         deps, keys = dep_specs(manifest, workspace_deps)
 
@@ -206,13 +221,21 @@ def scan_static(root: Path):
     return findings
 
 
+class ResolveError(RuntimeError):
+    """`cargo metadata` failed (for example no or stale Cargo.lock with --locked)."""
+
+
 def scan_resolved(root: Path, cargo: str = None):
-    """Authoritative check of resolved features via `cargo metadata`."""
+    """Authoritative check of resolved features via `cargo metadata`. Returns None if cargo is
+    missing and raises ResolveError if it fails."""
     cargo = cargo or shutil.which("cargo")
     if not cargo:
         return None
-    out = subprocess.run([cargo, "metadata", "--format-version", "1", "--locked"],
-                         cwd=root, capture_output=True, text=True, check=True).stdout
+    proc = subprocess.run([cargo, "metadata", "--format-version", "1", "--locked"],
+                          cwd=root, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise ResolveError(f"cargo metadata failed (exit {proc.returncode}): {proc.stderr.strip()[-500:]}")
+    out = proc.stdout
     meta = json.loads(out)
     names = {p["id"]: (p["name"], p["version"]) for p in meta["packages"]}
     findings = []

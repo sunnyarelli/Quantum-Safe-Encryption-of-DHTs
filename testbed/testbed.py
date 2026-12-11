@@ -148,7 +148,9 @@ async def node_main(sc, idx):
                 await net.send(writer, SYNC, mine())
             elif kind == GET:
                 await net.send(writer, GET, mine())
-        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, GroupError, ValueError):
+        except (GroupError, ValueError, struct.error):     # malformed body from a peer
+            state["invalid"] += 1
+        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
             pass
         finally:
             writer.close()
@@ -274,17 +276,26 @@ def run(replicas=10, members=30, split="even", quorum=1, delay_ms=(20, 150), los
         path.write_text(json.dumps(sc))
         env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
         cmd = [sys.executable, "-m", "testbed.testbed"]
-        procs = [subprocess.Popen(cmd + ["node", str(path), str(i)], stdout=subprocess.PIPE, env=env, text=True)
-                 for i in range(replicas)]
-        for p in procs:
-            p.stdout.readline()                              # ready
-        asyncio.run(put_initial(sc, lambda i: [e0, rec_b if i < n_b else rec_a]))
-        if time.time() > sc["t0"]:
-            raise RuntimeError("start-up took longer than START_SLACK")
-        procs += [subprocess.Popen(cmd + ["member", str(path), str(i)], stdout=subprocess.PIPE, env=env, text=True)
-                  for i in range(members)]
-        out = [json.loads(p.communicate(timeout=duration + START_SLACK + 30)[0].strip().splitlines()[-1])
-               for p in procs]
+        procs = []
+        try:
+            procs += [subprocess.Popen(cmd + ["node", str(path), str(i)], stdout=subprocess.PIPE, env=env, text=True)
+                      for i in range(replicas)]
+            for p in procs:
+                p.stdout.readline()                          # ready
+            asyncio.run(put_initial(sc, lambda i: [e0, rec_b if i < n_b else rec_a]))
+            if time.time() > sc["t0"]:
+                raise RuntimeError("start-up took longer than START_SLACK")
+            procs += [subprocess.Popen(cmd + ["member", str(path), str(i)], stdout=subprocess.PIPE, env=env, text=True)
+                      for i in range(members)]
+            out = [json.loads(p.communicate(timeout=duration + START_SLACK + 30)[0].strip().splitlines()[-1])
+                   for p in procs]
+        finally:
+            for p in procs:                                  # no-op for processes that already exited
+                if p.poll() is None:
+                    p.kill()
+                p.wait()
+                if p.stdout:
+                    p.stdout.close()
     nodes = [o for o in out if "node" in o]
     mems = [o for o in out if "member" in o]
     proof_t = [o["first_proof"] for o in nodes]
