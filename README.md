@@ -8,7 +8,7 @@ quantum computer exists. This project provides:
 | Package | What it does |
 |---|---|
 | `acdht/` | **Group-epoch sealing** on native ML-KEM-768 / ML-DSA-65. Hybrid X25519+ML-KEM suite with keys derived from the agent seed (cross-checked against an independent FIPS 203 implementation); self-certifying group policy (k-of-n admins); one hash-chained epoch record per membership change with hybrid Ed25519+ML-DSA signatures; per-record keys *derived*, not stored (fixed 56 B overhead); replicated key commitments that catch inconsistent keys; storage-node validation with compact **fork proofs**; history grants sized by epochs, not records; classical→hybrid migration; harvest-exposure planner (`exposure.py`) validated by Monte Carlo (`harvest_mc.py`); storage simulator (`sim.py`). |
-| `pqaudit/` | Static analyser for Cargo projects that **silently fall back to classical key exchange** (iroh/rustls provider precedence under additive feature unification). Rules PQ001–PQ004; `--resolve` confirms against `cargo metadata`; exits 1 on high findings for CI. |
+| `pqaudit/` | Static analyser for Cargo projects that **silently fall back to classical key exchange** (iroh/rustls provider precedence under additive feature unification). Rules PQ001–PQ004; `--resolve` confirms against `cargo metadata`; `--json` or `--sarif` (GitHub code scanning); exits 1 on high findings for CI, or set the threshold with `--fail-on`. |
 | `amx/` | Supporting component: 1-RTT hybrid KEM-authenticated handshake for agent links, plus state capsules. |
 
 **Paper:** S. G. Arelli, *Harvest Now, Decrypt Later in Agent-Centric DHTs: Quantum-Safe State Encryption at Near-Classical Cost*, preprint, Zenodo, 2026. [doi:10.5281/zenodo.24756097](https://doi.org/10.5281/zenodo.24756097)
@@ -75,7 +75,11 @@ pip install -e ".[dev]"
 pytest -q
 python -m acdht.sim
 python -m pqaudit path/to/cargo/workspace
+python -m pqaudit path/to/cargo/workspace --sarif --fail-on never > pqaudit.sarif
 ```
+
+In GitHub Actions, upload the SARIF file with `github/codeql-action/upload-sarif` and the
+findings appear under the repository's Security tab and as annotations on pull requests.
 
 ## Caveats
 

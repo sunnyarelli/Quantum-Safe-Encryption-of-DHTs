@@ -256,3 +256,55 @@ def scan_resolved(root: Path, cargo: str = None):
 
 def to_json(findings) -> str:
     return json.dumps([asdict(f) for f in findings], indent=2)
+
+
+SEVERITY_ORDER = {"info": 0, "medium": 1, "high": 2}
+
+RULE_TEXT = {
+    "PQ001": "iroh requests aws-lc-rs but ring is also enabled, so ML-KEM is never offered",
+    "PQ002": "iroh uses only the ring provider: transport key exchange is classical",
+    "PQ003": "rustls uses aws-lc-rs without prefer-post-quantum, so most handshakes stay classical",
+    "PQ004": "TLS/QUIC endpoint built without an explicit crypto provider",
+}
+_SARIF_LEVEL = {"high": "error", "medium": "warning", "info": "note"}
+_SECURITY_SEVERITY = {"high": "8.0", "medium": "5.0", "info": "2.0"}   # GitHub code-scanning scale
+
+
+def to_sarif(findings, version: str = "0.1.0") -> str:
+    """SARIF 2.1.0 log for GitHub code scanning and other SARIF viewers. Findings from
+    --resolve (rule ids ending in R) name a package, not a file, so they are reported
+    against the root Cargo.toml with the package in the message."""
+    rules, index = [], {}
+    for f in findings:
+        if f.rule in index:
+            continue
+        index[f.rule] = len(rules)
+        resolved = f.rule.endswith("R")
+        text = RULE_TEXT.get(f.rule[:-1] if resolved else f.rule, f.rule)
+        rules.append({
+            "id": f.rule,
+            "name": f.rule,
+            "shortDescription": {"text": text + (" (confirmed by cargo metadata)" if resolved else "")},
+            "help": {"text": f.fix},
+            "defaultConfiguration": {"level": _SARIF_LEVEL[f.severity]},
+            "properties": {"security-severity": _SECURITY_SEVERITY[f.severity],
+                           "tags": ["security", "post-quantum"]},
+        })
+    results = []
+    for f in findings:
+        on_file = f.manifest.endswith("Cargo.toml")
+        results.append({
+            "ruleId": f.rule,
+            "ruleIndex": index[f.rule],
+            "level": _SARIF_LEVEL[f.severity],
+            "message": {"text": f.message if on_file else f"{f.manifest}: {f.message}"},
+            "locations": [{"physicalLocation": {"artifactLocation": {
+                "uri": f.manifest if on_file else "Cargo.toml"}}}],
+        })
+    log = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{"tool": {"driver": {"name": "pqaudit", "version": version, "rules": rules}},
+                  "results": results}],
+    }
+    return json.dumps(log, indent=2)
