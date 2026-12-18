@@ -10,6 +10,7 @@ ring, which has no ML-KEM. Nothing warns about this.
 Static checks read manifests. If `cargo` is available, `--resolve` confirms
 the feature set Cargo actually resolved for each package.
 """
+import hashlib
 import json
 import re
 import shutil
@@ -259,6 +260,57 @@ def to_json(findings) -> str:
 
 
 SEVERITY_ORDER = {"info": 0, "medium": 1, "high": 2}
+
+
+# --------------------------------------------------------------------------- baseline
+
+class BaselineError(ValueError):
+    """The baseline file cannot be read or is not a pqaudit baseline."""
+
+
+def fingerprint(f) -> str:
+    """Stable identity of a finding: rule, manifest and message (not the fix text, which
+    may be reworded between pqaudit versions without the problem changing)."""
+    key = "\x1f".join((f.rule, f.manifest.replace("\\", "/"), f.message))
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+
+
+def baseline_json(findings) -> str:
+    """Baseline file content: one entry per finding, sorted so the file diffs cleanly."""
+    entries = sorted({(f.rule, f.manifest, fingerprint(f)) for f in findings})
+    return json.dumps({"tool": "pqaudit", "version": 1,
+                       "findings": [{"rule": r, "manifest": m, "fingerprint": fp} for r, m, fp in entries]},
+                      indent=2) + "\n"
+
+
+def load_baseline(path: Path) -> set:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise BaselineError(f"cannot read baseline {path}: {e}") from e
+    if not (isinstance(data, dict) and data.get("tool") == "pqaudit" and data.get("version") == 1
+            and isinstance(data.get("findings"), list)):
+        raise BaselineError(f"{path} is not a pqaudit baseline (version 1)")
+    fps = set()
+    for entry in data["findings"]:
+        if not (isinstance(entry, dict) and isinstance(entry.get("fingerprint"), str)):
+            raise BaselineError(f"{path}: every finding needs a fingerprint string")
+        fps.add(entry["fingerprint"])
+    return fps
+
+
+def apply_baseline(findings, known: set):
+    """Split findings into new ones and ones already in the baseline. Also returns the
+    number of baseline entries that no longer match anything (fixed since)."""
+    new, suppressed, seen = [], 0, set()
+    for f in findings:
+        fp = fingerprint(f)
+        if fp in known:
+            suppressed += 1
+            seen.add(fp)
+        else:
+            new.append(f)
+    return new, suppressed, len(known - seen)
 
 RULE_TEXT = {
     "PQ001": "iroh requests aws-lc-rs but ring is also enabled, so ML-KEM is never offered",

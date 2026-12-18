@@ -1,9 +1,11 @@
-"""python -m pqaudit <cargo-root> [--resolve] [--json | --sarif] [--fail-on high|medium|info|never]"""
+"""python -m pqaudit <cargo-root> [--resolve] [--json | --sarif] [--fail-on high|medium|info|never]
+                      [--baseline FILE | --write-baseline FILE]"""
 import argparse
 import sys
 from pathlib import Path
 
-from .scan import SEVERITY_ORDER, ResolveError, scan_resolved, scan_static, to_json, to_sarif
+from .scan import (SEVERITY_ORDER, BaselineError, ResolveError, apply_baseline, baseline_json, load_baseline,
+                   scan_resolved, scan_static, to_json, to_sarif)
 
 
 def main(argv=None) -> int:
@@ -17,7 +19,20 @@ def main(argv=None) -> int:
                      help="SARIF 2.1.0 log for GitHub code scanning (upload-sarif)")
     ap.add_argument("--fail-on", choices=["high", "medium", "info", "never"], default="high",
                     help="exit 1 if any finding has this severity or higher (default: high)")
+    base = ap.add_mutually_exclusive_group()
+    base.add_argument("--baseline", type=Path, metavar="FILE",
+                      help="ignore findings recorded in this baseline; report and fail only on new ones")
+    base.add_argument("--write-baseline", type=Path, metavar="FILE",
+                      help="record the current findings as accepted, then exit 0")
     args = ap.parse_args(argv)
+
+    known = set()
+    if args.baseline:                                  # read it first: a bad file is an error before scanning
+        try:
+            known = load_baseline(args.baseline)
+        except BaselineError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
 
     findings = scan_static(args.root)
     if args.resolve:
@@ -30,6 +45,17 @@ def main(argv=None) -> int:
             print("warning: cargo not found, skipped --resolve", file=sys.stderr)
         else:
             findings += resolved
+
+    if args.write_baseline:
+        args.write_baseline.write_text(baseline_json(findings), encoding="utf-8")
+        print(f"wrote {len(findings)} finding(s) to {args.write_baseline}", file=sys.stderr)
+        return 0
+    if args.baseline:
+        findings, suppressed, stale = apply_baseline(findings, known)
+        note = f"{suppressed} finding(s) suppressed by {args.baseline}"
+        if stale:
+            note += f"; {stale} baseline entr{'y' if stale == 1 else 'ies'} no longer found (fixed, can be removed)"
+        print(note, file=sys.stderr)
 
     if args.json:
         print(to_json(findings))
