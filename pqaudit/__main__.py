@@ -4,8 +4,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from .scan import (SEVERITY_ORDER, BaselineError, ResolveError, apply_baseline, baseline_json, load_baseline,
-                   scan_resolved, scan_static, to_json, to_sarif)
+from .scan import (SEVERITY_ORDER, BaselineError, ResolveError, apply_baseline, baseline_json, find_manifests,
+                   load_baseline, scan_resolved, scan_static, to_json, to_sarif)
 
 
 def main(argv=None) -> int:
@@ -25,6 +25,14 @@ def main(argv=None) -> int:
     base.add_argument("--write-baseline", type=Path, metavar="FILE",
                       help="record the current findings as accepted, then exit 0")
     args = ap.parse_args(argv)
+
+    # A wrong path must not look like a clean audit in CI.
+    if not args.root.is_dir():
+        print(f"error: {args.root} is not a directory", file=sys.stderr)
+        return 2
+    if next(find_manifests(args.root.resolve()), None) is None:
+        print(f"error: no Cargo.toml found under {args.root}", file=sys.stderr)
+        return 2
 
     known = set()
     if args.baseline:                                  # read it first: a bad file is an error before scanning

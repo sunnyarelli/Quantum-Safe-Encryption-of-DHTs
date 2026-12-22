@@ -59,15 +59,32 @@ class DepSpec:
     features: set
 
 
+class ManifestError(ValueError):
+    """A Cargo.toml that cannot be read or is not valid TOML."""
+
+
 def _load(path: Path) -> dict:
-    with open(path, "rb") as f:
-        return tomllib.load(f)
+    try:
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        raise ManifestError(f"{type(e).__name__}: {e}") from e
+
+
+# Manifests are user input: a value of the wrong type is skipped (Cargo itself would reject
+# the manifest) instead of stopping the whole audit.
+def _table(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _strs(value) -> list:
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
 
 def _spec(raw, workspace_deps: dict, name: str) -> DepSpec:
-    if isinstance(raw, str):
-        return DepSpec(True, set())
-    features = set(raw.get("features", []))
+    if not isinstance(raw, dict):
+        return DepSpec(True, set())          # "1.0" (or a malformed entry): default features on
+    features = set(_strs(raw.get("features")))
     if raw.get("workspace"):
         base = _spec(workspace_deps.get(name, "*"), {}, name)
         # A member cannot re-disable defaults the workspace left on.
@@ -82,14 +99,18 @@ def _deps(manifest: dict, workspace_deps: dict = None):
     including target-specific ones. The key differs from the package name for renamed dependencies;
     a `workspace = true` entry takes the package name from the workspace's entry for that key."""
     workspace_deps = workspace_deps or {}
-    tables = [manifest.get(t, {}) for t in DEP_TABLES]
-    for target in manifest.get("target", {}).values():
-        tables += [target.get(t, {}) for t in DEP_TABLES]
+    tables = [_table(manifest.get(t)) for t in DEP_TABLES]
+    for target in _table(manifest.get("target")).values():
+        tables += [_table(_table(target).get(t)) for t in DEP_TABLES]
     for table in tables:
         for key, raw in table.items():
-            name = raw.get("package", key) if isinstance(raw, dict) else key
-            if isinstance(raw, dict) and raw.get("workspace") and isinstance(workspace_deps.get(key), dict):
-                name = workspace_deps[key].get("package", key)
+            if not isinstance(raw, (str, dict)):
+                continue
+            name = key
+            if isinstance(raw, dict):
+                source = workspace_deps.get(key) if raw.get("workspace") else raw
+                if isinstance(source, dict) and isinstance(source.get("package"), str):
+                    name = source["package"]
             yield name, raw, key
 
 
@@ -110,12 +131,12 @@ def dep_specs(manifest: dict, workspace_deps: dict):
 def _forwarded(manifest: dict, dep) -> dict:
     """Map each crate feature to the features it enables on dependency `dep` (a key, or a set of keys
     for a renamed or repeated dependency), following crate features transitively."""
-    table = manifest.get("features", {})
+    table = _table(manifest.get("features"))
     names = {dep} if isinstance(dep, str) else set(dep)
 
     def walk(feat, seen):
         out = set()
-        for item in table.get(feat, []):
+        for item in _strs(table.get(feat)):
             if "/" in item:
                 name, f = item.split("/", 1)
                 if name.rstrip("?") in names:
@@ -165,9 +186,13 @@ def _workspace_deps(mpath: Path, cache: dict) -> dict:
     for d in [mpath.parent, *mpath.parent.parents]:
         cand = d / "Cargo.toml"
         if cand not in cache:
-            cache[cand] = _load(cand).get("workspace") if cand.exists() else None
+            try:
+                ws = _load(cand).get("workspace") if cand.exists() else None
+            except ManifestError:
+                ws = None                      # reported as PQ000 when that manifest is scanned
+            cache[cand] = _table(ws) if ws is not None else None
         if cache[cand] is not None:
-            return cache[cand].get("dependencies", {})
+            return _table(cache[cand].get("dependencies"))
     return {}
 
 
@@ -177,11 +202,18 @@ def scan_static(root: Path):
     ws_cache = {}
 
     for mpath in find_manifests(root):
-        manifest = _load(mpath)
+        rel = str(mpath.relative_to(root)).replace("\\", "/")
+        try:
+            manifest = _load(mpath)
+        except ManifestError as e:
+            findings.append(Finding(
+                "PQ000", "info", rel,
+                f"this manifest could not be read, so it was not audited ({e}).",
+                "Fix the file so that `cargo metadata` accepts it, then run pqaudit again."))
+            continue
         if "package" not in manifest:
             continue
         workspace_deps = _workspace_deps(mpath, ws_cache)
-        rel = str(mpath.relative_to(root)).replace("\\", "/")
         deps, keys = dep_specs(manifest, workspace_deps)
 
         iroh = deps.get("iroh")
@@ -313,6 +345,7 @@ def apply_baseline(findings, known: set):
     return new, suppressed, len(known - seen)
 
 RULE_TEXT = {
+    "PQ000": "Cargo.toml could not be read, so it was not audited",
     "PQ001": "iroh requests aws-lc-rs but ring is also enabled, so ML-KEM is never offered",
     "PQ002": "iroh uses only the ring provider: transport key exchange is classical",
     "PQ003": "rustls uses aws-lc-rs without prefer-post-quantum, so most handshakes stay classical",
