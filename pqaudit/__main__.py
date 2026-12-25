@@ -1,11 +1,14 @@
-"""python -m pqaudit <cargo-root> [--resolve] [--json | --sarif] [--fail-on high|medium|info|never]
-                      [--baseline FILE | --write-baseline FILE]"""
+"""python -m pqaudit <cargo-root> [--resolve] [--json | --sarif | --markdown]
+                      [--fail-on high|medium|info|never] [--baseline FILE | --write-baseline FILE]
+
+A finding can be accepted in the Cargo.toml it points at with a comment such as
+`# pqaudit: ignore PQ002` (several ids may be listed; PQ002 also covers PQ002R)."""
 import argparse
 import sys
 from pathlib import Path
 
 from .scan import (SEVERITY_ORDER, BaselineError, ResolveError, apply_baseline, baseline_json, find_manifests,
-                   load_baseline, scan_resolved, scan_static, to_json, to_sarif)
+                   ignored_rules, load_baseline, scan_resolved, scan_static, to_json, to_markdown, to_sarif)
 
 
 def main(argv=None) -> int:
@@ -17,6 +20,8 @@ def main(argv=None) -> int:
     out.add_argument("--json", action="store_true", help="findings as a JSON list")
     out.add_argument("--sarif", action="store_true",
                      help="SARIF 2.1.0 log for GitHub code scanning (upload-sarif)")
+    out.add_argument("--markdown", action="store_true",
+                     help="Markdown report, e.g. for a PR comment or >> $GITHUB_STEP_SUMMARY")
     ap.add_argument("--fail-on", choices=["high", "medium", "info", "never"], default="high",
                     help="exit 1 if any finding has this severity or higher (default: high)")
     base = ap.add_mutually_exclusive_group()
@@ -42,7 +47,8 @@ def main(argv=None) -> int:
             print(f"error: {e}", file=sys.stderr)
             return 2
 
-    findings = scan_static(args.root)
+    ignored = []
+    findings = scan_static(args.root, ignored)
     if args.resolve:
         try:
             resolved = scan_resolved(args.root)
@@ -52,7 +58,14 @@ def main(argv=None) -> int:
         if resolved is None:
             print("warning: cargo not found, skipped --resolve", file=sys.stderr)
         else:
-            findings += resolved
+            # A resolved finding names a package, not a manifest: the root Cargo.toml's comments apply.
+            root_manifest = args.root / "Cargo.toml"
+            off = ignored_rules(root_manifest.read_text(encoding="utf-8", errors="replace")) \
+                if root_manifest.is_file() else set()
+            for f in resolved:
+                (ignored if f.rule.rstrip("R") in off or f.rule in off else findings).append(f)
+    if ignored:
+        print(f"{len(ignored)} finding(s) ignored by `# pqaudit: ignore` comments", file=sys.stderr)
 
     if args.write_baseline:
         args.write_baseline.write_text(baseline_json(findings), encoding="utf-8")
@@ -69,9 +82,12 @@ def main(argv=None) -> int:
         print(to_json(findings))
     elif args.sarif:
         print(to_sarif(findings))
+    elif args.markdown:
+        print(to_markdown(findings), end="")
     else:
         for f in findings:
-            print(f"[{f.severity.upper()}] {f.rule} {f.manifest}\n  {f.message}\n  fix:\n    "
+            where = f"{f.manifest}:{f.line}" if f.line else f.manifest
+            print(f"[{f.severity.upper()}] {f.rule} {where}\n  {f.message}\n  fix:\n    "
                   + f.fix.replace("\n", "\n    ") + "\n")
         print(f"{len(findings)} finding(s)")
     if args.fail_on == "never":

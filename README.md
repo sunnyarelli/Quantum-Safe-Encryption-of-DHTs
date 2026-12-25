@@ -8,7 +8,7 @@ quantum computer exists. This project provides:
 | Package | What it does |
 |---|---|
 | `acdht/` | **Group-epoch sealing** on native ML-KEM-768 / ML-DSA-65. Hybrid X25519+ML-KEM suite with keys derived from the agent seed (cross-checked against an independent FIPS 203 implementation); self-certifying group policy (k-of-n admins); one hash-chained epoch record per membership change with hybrid Ed25519+ML-DSA signatures; per-record keys *derived*, not stored (fixed 56 B overhead); replicated key commitments that catch inconsistent keys; storage-node validation with compact **fork proofs**; history grants sized by epochs, not records; classical→hybrid migration; harvest-exposure planner (`exposure.py`) validated by Monte Carlo (`harvest_mc.py`); storage simulator (`sim.py`). |
-| `pqaudit/` | Static analyser for Cargo projects that **silently fall back to classical key exchange** (iroh/rustls provider precedence under additive feature unification). Rules PQ001–PQ004 (PQ000 flags a Cargo.toml it could not read; a wrong path is an error, not a clean audit); `--resolve` confirms against `cargo metadata`; `--json` or `--sarif` (GitHub code scanning); exits 1 on high findings for CI, or set the threshold with `--fail-on`; `--write-baseline`/`--baseline` accept today's findings so CI fails only on new ones. |
+| `pqaudit/` | Static analyser for Cargo projects that **silently fall back to classical key exchange** (iroh/rustls provider precedence under additive feature unification). Rules PQ001–PQ004 (PQ000 flags a Cargo.toml it could not read; a wrong path is an error, not a clean audit); `--resolve` confirms against `cargo metadata`; `--json` or `--sarif` (GitHub code scanning); exits 1 on high findings for CI, or set the threshold with `--fail-on`; `--write-baseline`/`--baseline` accept today's findings so CI fails only on new ones; `# pqaudit: ignore PQ00x` accepts one in place; `--markdown` for PR comments; findings point at the dependency's line. |
 | `amx/` | Supporting component: 1-RTT hybrid KEM-authenticated handshake for agent links, plus state capsules. |
 
 **Paper:** S. G. Arelli, *Harvest Now, Decrypt Later in Agent-Centric DHTs: Quantum-Safe State Encryption at Near-Classical Cost*, preprint, Zenodo, 2026. [doi:10.5281/zenodo.24756097](https://doi.org/10.5281/zenodo.24756097)
@@ -84,6 +84,11 @@ To adopt pqaudit in a project that already has findings, record them once with
 `--write-baseline pqaudit-baseline.json`, commit that file, and run CI with
 `--baseline pqaudit-baseline.json`: only new findings are reported, and entries that have
 since been fixed are listed so the baseline can shrink.
+A single finding can instead be accepted where it is declared, with a comment in that
+Cargo.toml such as `# pqaudit: ignore PQ002` (list the rule ids; PQ002 also covers PQ002R).
+Findings carry the line of the dependency entry, which SARIF viewers use for inline
+annotations, and `--markdown` prints a report for a pull request comment or
+`$GITHUB_STEP_SUMMARY`.
 
 ## Caveats
 

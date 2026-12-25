@@ -51,6 +51,7 @@ class Finding:
     manifest: str
     message: str
     fix: str
+    line: int = None  # 1-based line of the dependency entry in the manifest, when known
 
 
 @dataclass
@@ -163,6 +164,39 @@ def _iroh_findings(iroh: DepSpec, rel: str, via: str = ""):
             FIX_IROH)
 
 
+def _dep_line(text: str, keys) -> int:
+    """1-based line where one of the dependency `keys` is declared, or None. Covers
+    `key = ...` inside a dependency table and `[dependencies.key]` / `[target.'...'.dependencies.key]`."""
+    names = "|".join(re.escape(k) for k in sorted(keys))
+    entry = re.compile(r'^\s*(?:"(?:%s)"|(?:%s))\s*=' % (names, names))
+    header = re.compile(r'^\s*\[(?:.*\.)?(?:build-)?dependencies\.(?:"(?:%s)"|(?:%s))\s*\]' % (names, names))
+    in_deps = False
+    for i, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("#", 1)[0]
+        if header.match(line) and not line.lstrip().startswith("[workspace"):
+            return i
+        if line.lstrip().startswith("["):
+            in_deps = bool(re.match(r"^\s*\[(?:.*\.)?(?:build-)?dependencies\s*\]", line)) \
+                and not line.lstrip().startswith("[workspace")
+        elif in_deps and entry.match(line):
+            return i
+    return None
+
+
+_IGNORE = re.compile(r"#\s*pqaudit:\s*ignore\b([^#\n]*)", re.I)
+_RULE_ID = re.compile(r"PQ\d{3}R?", re.I)
+
+
+def ignored_rules(text: str) -> set:
+    """Rules switched off for one manifest by `# pqaudit: ignore PQ002, PQ004` comments. A rule id
+    also covers its `--resolve` variant (PQ002 covers PQ002R). Ids must be listed: a bare
+    `# pqaudit: ignore` does nothing, so nothing is silenced by accident."""
+    rules = set()
+    for m in _IGNORE.finditer(text):
+        rules |= {r.upper() for r in _RULE_ID.findall(m.group(1))}
+    return rules
+
+
 def find_manifests(root: Path):
     for p in sorted(root.rglob("Cargo.toml")):
         if not SKIP_DIRS.intersection(p.relative_to(root).parts):
@@ -196,62 +230,88 @@ def _workspace_deps(mpath: Path, cache: dict) -> dict:
     return {}
 
 
-def scan_static(root: Path):
+def scan_static(root: Path, suppressed: list = None):
+    """Findings for every manifest under `root`. Findings switched off by a `# pqaudit: ignore`
+    comment in their manifest are left out, and appended to `suppressed` if a list is given."""
     root = Path(root).resolve()
     findings = []
     ws_cache = {}
 
     for mpath in find_manifests(root):
-        rel = str(mpath.relative_to(root)).replace("\\", "/")
+        start = len(findings)
+        _scan_manifest(root, mpath, ws_cache, findings)
+        if len(findings) == start:
+            continue
         try:
-            manifest = _load(mpath)
-        except ManifestError as e:
-            findings.append(Finding(
-                "PQ000", "info", rel,
-                f"this manifest could not be read, so it was not audited ({e}).",
-                "Fix the file so that `cargo metadata` accepts it, then run pqaudit again."))
+            text = mpath.read_text(encoding="utf-8", errors="replace")
+        except OSError:
             continue
-        if "package" not in manifest:
-            continue
-        workspace_deps = _workspace_deps(mpath, ws_cache)
-        deps, keys = dep_specs(manifest, workspace_deps)
-
-        iroh = deps.get("iroh")
-        if iroh:
-            # iroh TLS features can also be switched on from this crate's own [features] table
-            fwd = _forwarded(manifest, keys["iroh"])
-            base = DepSpec(iroh.default_features, iroh.features | fwd.get("default", set()))
-            found = list(_iroh_findings(base, rel))
-            findings += found
-            touching = sorted(f for f, extra in fwd.items() if extra and f != "default")
-            if not found and touching:
-                # worst case: Cargo unifies every feature some dependent may switch on
-                union = base.features.union(*(fwd[f] for f in touching))
-                via = " when crate features " + ", ".join(f"`{f}`" for f in touching) + " are enabled"
-                findings += _iroh_findings(DepSpec(base.default_features, union), rel, via)
-
-        rustls = deps.get("rustls")
-        if rustls and not rustls.default_features and rustls.features & RUSTLS_AWS \
-                and RUSTLS_PREFER_PQ not in rustls.features:
-            findings.append(Finding(
-                "PQ003", "medium", rel,
-                "rustls uses aws-lc-rs without `prefer-post-quantum`: ML-KEM is offered after X25519, "
-                "so most handshakes stay classical.",
-                FIX_RUSTLS))
-
-        if iroh or rustls:
-            implicit = explicit = False
-            for src in _rust_sources(mpath.parent):
-                text = src.read_text(encoding="utf-8", errors="ignore")
-                implicit = implicit or bool(_IMPLICIT.search(text))
-                explicit = explicit or bool(_EXPLICIT.search(text))
-            if implicit and not explicit:
-                findings.append(Finding(
-                    "PQ004", "info", rel,
-                    "TLS/QUIC endpoints are built without an explicit crypto provider; "
-                    "the key-exchange policy depends on which Cargo features happen to unify.",
-                    FIX_PROVIDER))
+        off = ignored_rules(text)
+        kept = []
+        for f in findings[start:]:
+            if f.rule != "PQ000" and f.rule in off:
+                if suppressed is not None:
+                    suppressed.append(f)
+            else:
+                kept.append(f)
+        findings[start:] = kept
     return findings
+
+
+def _scan_manifest(root: Path, mpath: Path, ws_cache: dict, findings: list):
+    rel = str(mpath.relative_to(root)).replace("\\", "/")
+    try:
+        manifest = _load(mpath)
+    except ManifestError as e:
+        findings.append(Finding(
+            "PQ000", "info", rel,
+            f"this manifest could not be read, so it was not audited ({e}).",
+            "Fix the file so that `cargo metadata` accepts it, then run pqaudit again."))
+        return
+    if "package" not in manifest:
+        return
+    workspace_deps = _workspace_deps(mpath, ws_cache)
+    deps, keys = dep_specs(manifest, workspace_deps)
+    text = mpath.read_text(encoding="utf-8", errors="replace")
+
+    iroh = deps.get("iroh")
+    if iroh:
+        # iroh TLS features can also be switched on from this crate's own [features] table
+        fwd = _forwarded(manifest, keys["iroh"])
+        base = DepSpec(iroh.default_features, iroh.features | fwd.get("default", set()))
+        found = list(_iroh_findings(base, rel))
+        touching = sorted(f for f, extra in fwd.items() if extra and f != "default")
+        if not found and touching:
+            # worst case: Cargo unifies every feature some dependent may switch on
+            union = base.features.union(*(fwd[f] for f in touching))
+            via = " when crate features " + ", ".join(f"`{f}`" for f in touching) + " are enabled"
+            found = list(_iroh_findings(DepSpec(base.default_features, union), rel, via))
+        iroh_line = _dep_line(text, keys["iroh"])
+        for f in found:
+            f.line = iroh_line
+        findings += found
+
+    rustls = deps.get("rustls")
+    if rustls and not rustls.default_features and rustls.features & RUSTLS_AWS \
+            and RUSTLS_PREFER_PQ not in rustls.features:
+        findings.append(Finding(
+            "PQ003", "medium", rel,
+            "rustls uses aws-lc-rs without `prefer-post-quantum`: ML-KEM is offered after X25519, "
+            "so most handshakes stay classical.",
+            FIX_RUSTLS, _dep_line(text, keys["rustls"])))
+
+    if iroh or rustls:
+        implicit = explicit = False
+        for src in _rust_sources(mpath.parent):
+            code = src.read_text(encoding="utf-8", errors="ignore")
+            implicit = implicit or bool(_IMPLICIT.search(code))
+            explicit = explicit or bool(_EXPLICIT.search(code))
+        if implicit and not explicit:
+            findings.append(Finding(
+                "PQ004", "info", rel,
+                "TLS/QUIC endpoints are built without an explicit crypto provider; "
+                "the key-exchange policy depends on which Cargo features happen to unify.",
+                FIX_PROVIDER))
 
 
 class ResolveError(RuntimeError):
@@ -288,7 +348,15 @@ def scan_resolved(root: Path, cargo: str = None):
 
 
 def to_json(findings) -> str:
-    return json.dumps([asdict(f) for f in findings], indent=2)
+    """Findings as a JSON list. `line` is present only when known, so findings without one
+    (such as those from --resolve, which name a package) keep their original shape."""
+    rows = []
+    for f in findings:
+        row = asdict(f)
+        if row["line"] is None:
+            del row["line"]
+        rows.append(row)
+    return json.dumps(rows, indent=2)
 
 
 SEVERITY_ORDER = {"info": 0, "medium": 1, "high": 2}
@@ -383,8 +451,9 @@ def to_sarif(findings, version: str = "0.1.0") -> str:
             "ruleIndex": index[f.rule],
             "level": _SARIF_LEVEL[f.severity],
             "message": {"text": f.message if on_file else f"{f.manifest}: {f.message}"},
-            "locations": [{"physicalLocation": {"artifactLocation": {
-                "uri": f.manifest if on_file else "Cargo.toml"}}}],
+            "locations": [{"physicalLocation": {
+                "artifactLocation": {"uri": f.manifest if on_file else "Cargo.toml"},
+                **({"region": {"startLine": f.line}} if on_file and f.line else {})}}],
         })
     log = {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
@@ -393,3 +462,28 @@ def to_sarif(findings, version: str = "0.1.0") -> str:
                   "results": results}],
     }
     return json.dumps(log, indent=2)
+
+
+def _md(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def to_markdown(findings) -> str:
+    """Markdown report for a pull request comment or a GitHub job summary ($GITHUB_STEP_SUMMARY)."""
+    if not findings:
+        return "### pqaudit\n\nNo findings: post-quantum key exchange is not being disabled by the Cargo configuration.\n"
+    counts = {s: sum(f.severity == s for f in findings) for s in ("high", "medium", "info")}
+    lines = ["### pqaudit", "",
+             f"{len(findings)} finding(s): " + ", ".join(f"{n} {s}" for s, n in counts.items() if n), "",
+             "| severity | rule | location | problem |", "| --- | --- | --- | --- |"]
+    for f in findings:
+        where = f"{f.manifest}:{f.line}" if f.line else f.manifest
+        lines.append(f"| {f.severity} | {f.rule} | `{_md(where)}` | {_md(f.message)} |")
+    fixes = {}
+    for f in findings:
+        fixes.setdefault(f.rule, f.fix)
+    lines.append("")
+    for rule, fix in fixes.items():
+        base = RULE_TEXT.get(rule.rstrip("R"), rule)
+        lines += [f"<details><summary>How to fix {rule}: {base}</summary>", "", "```", fix, "```", "", "</details>"]
+    return "\n".join(lines) + "\n"
