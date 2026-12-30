@@ -1,5 +1,7 @@
 """python -m pqaudit <cargo-root> [--resolve] [--json | --sarif | --markdown]
                       [--fail-on high|medium|info|never] [--baseline FILE | --write-baseline FILE]
+                      [--select RULES | --ignore RULES] [--exclude GLOB ...]
+       python -m pqaudit --list-rules
 
 A finding can be accepted in the Cargo.toml it points at with a comment such as
 `# pqaudit: ignore PQ002` (several ids may be listed; PQ002 also covers PQ002R)."""
@@ -8,12 +10,21 @@ import sys
 from pathlib import Path
 
 from .scan import (SEVERITY_ORDER, BaselineError, ResolveError, apply_baseline, baseline_json, find_manifests,
-                   ignored_rules, load_baseline, scan_resolved, scan_static, to_json, to_markdown, to_sarif)
+                   filter_rules, ignored_rules, load_baseline, parse_rules, rules_table, scan_resolved,
+                   scan_static, to_json, to_markdown, to_sarif)
+
+
+def _rules(text):
+    try:
+        return parse_rules(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="pqaudit", description=__doc__)
-    ap.add_argument("root", type=Path)
+    ap.add_argument("root", type=Path, nargs="?")
+    ap.add_argument("--list-rules", action="store_true", help="print the rules and their severities, then exit")
     ap.add_argument("--resolve", action="store_true",
                     help="also check features resolved by `cargo metadata` (needs cargo)")
     out = ap.add_mutually_exclusive_group()
@@ -29,14 +40,29 @@ def main(argv=None) -> int:
                       help="ignore findings recorded in this baseline; report and fail only on new ones")
     base.add_argument("--write-baseline", type=Path, metavar="FILE",
                       help="record the current findings as accepted, then exit 0")
+    rules = ap.add_mutually_exclusive_group()
+    rules.add_argument("--select", type=_rules, metavar="RULES",
+                       help="report only these rules, comma-separated (PQ002 also covers PQ002R)")
+    rules.add_argument("--ignore", type=_rules, metavar="RULES",
+                       help="do not report these rules, comma-separated")
+    ap.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                    help="skip manifests under directories matching this pattern, by name at any depth "
+                         "(vendor) or by path from the root (examples/*); may be repeated")
     args = ap.parse_args(argv)
+
+    if args.list_rules:
+        print(rules_table())
+        return 0
+    if args.root is None:
+        ap.error("the following arguments are required: root")
 
     # A wrong path must not look like a clean audit in CI.
     if not args.root.is_dir():
         print(f"error: {args.root} is not a directory", file=sys.stderr)
         return 2
-    if next(find_manifests(args.root.resolve()), None) is None:
-        print(f"error: no Cargo.toml found under {args.root}", file=sys.stderr)
+    if next(find_manifests(args.root.resolve(), args.exclude), None) is None:
+        print(f"error: no Cargo.toml found under {args.root}"
+              + (" after applying --exclude" if args.exclude else ""), file=sys.stderr)
         return 2
 
     known = set()
@@ -48,7 +74,7 @@ def main(argv=None) -> int:
             return 2
 
     ignored = []
-    findings = scan_static(args.root, ignored)
+    findings = scan_static(args.root, ignored, args.exclude)
     if args.resolve:
         try:
             resolved = scan_resolved(args.root)
@@ -66,6 +92,12 @@ def main(argv=None) -> int:
                 (ignored if f.rule.rstrip("R") in off or f.rule in off else findings).append(f)
     if ignored:
         print(f"{len(ignored)} finding(s) ignored by `# pqaudit: ignore` comments", file=sys.stderr)
+    if args.select or args.ignore:
+        kept = filter_rules(findings, args.select, args.ignore)
+        if len(kept) != len(findings):
+            print(f"{len(findings) - len(kept)} finding(s) left out by "
+                  f"{'--select' if args.select else '--ignore'}", file=sys.stderr)
+        findings = kept
 
     if args.write_baseline:
         args.write_baseline.write_text(baseline_json(findings), encoding="utf-8")

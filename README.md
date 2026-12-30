@@ -89,6 +89,9 @@ Cargo.toml such as `# pqaudit: ignore PQ002` (list the rule ids; PQ002 also cove
 Findings carry the line of the dependency entry, which SARIF viewers use for inline
 annotations, and `--markdown` prints a report for a pull request comment or
 `$GITHUB_STEP_SUMMARY`.
+`--list-rules` prints the rules and their severities. `--select PQ001,PQ002` or
+`--ignore PQ004` restricts a run to some rules, and `--exclude vendor --exclude "examples/*"`
+skips manifests below matching directories (by name at any depth, or by path from the root).
 
 ## Caveats
 

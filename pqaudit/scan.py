@@ -10,6 +10,7 @@ ring, which has no ML-KEM. Nothing warns about this.
 Static checks read manifests. If `cargo` is available, `--resolve` confirms
 the feature set Cargo actually resolved for each package.
 """
+import fnmatch
 import hashlib
 import json
 import re
@@ -197,9 +198,24 @@ def ignored_rules(text: str) -> set:
     return rules
 
 
-def find_manifests(root: Path):
+def is_excluded(rel_parts, patterns) -> bool:
+    """True if a path (given as its parts relative to the scan root) falls under one of the
+    glob `patterns`. A pattern matches a directory at any depth by name (`vendor`, `*-sys`)
+    or by its path from the root (`crates/legacy`, `examples/*`); everything below a matched
+    directory is excluded too."""
+    for i in range(1, len(rel_parts) + 1):
+        prefix = "/".join(rel_parts[:i])
+        for pat in patterns:
+            pat = pat.replace("\\", "/").strip("/")
+            if pat and (fnmatch.fnmatchcase(prefix, pat) or fnmatch.fnmatchcase(rel_parts[i - 1], pat)):
+                return True
+    return False
+
+
+def find_manifests(root: Path, exclude=()):
     for p in sorted(root.rglob("Cargo.toml")):
-        if not SKIP_DIRS.intersection(p.relative_to(root).parts):
+        parts = p.relative_to(root).parts
+        if not SKIP_DIRS.intersection(parts) and not is_excluded(parts, exclude):
             yield p
 
 
@@ -230,14 +246,15 @@ def _workspace_deps(mpath: Path, cache: dict) -> dict:
     return {}
 
 
-def scan_static(root: Path, suppressed: list = None):
+def scan_static(root: Path, suppressed: list = None, exclude=()):
     """Findings for every manifest under `root`. Findings switched off by a `# pqaudit: ignore`
-    comment in their manifest are left out, and appended to `suppressed` if a list is given."""
+    comment in their manifest are left out, and appended to `suppressed` if a list is given.
+    Manifests under a directory matching one of the `exclude` globs are not audited."""
     root = Path(root).resolve()
     findings = []
     ws_cache = {}
 
-    for mpath in find_manifests(root):
+    for mpath in find_manifests(root, exclude):
         start = len(findings)
         _scan_manifest(root, mpath, ws_cache, findings)
         if len(findings) == start:
@@ -419,6 +436,40 @@ RULE_TEXT = {
     "PQ003": "rustls uses aws-lc-rs without prefer-post-quantum, so most handshakes stay classical",
     "PQ004": "TLS/QUIC endpoint built without an explicit crypto provider",
 }
+RULE_SEVERITY = {"PQ000": "info", "PQ001": "high", "PQ002": "medium", "PQ003": "medium", "PQ004": "info"}
+RESOLVED_RULES = ("PQ001R", "PQ002R", "PQ003R")       # the same problems, confirmed by --resolve
+
+
+def parse_rules(text: str) -> set:
+    """Rule ids from a comma-separated list such as "PQ002,pq004". Raises ValueError for an id
+    pqaudit does not have."""
+    rules = {r.strip().upper() for r in text.split(",") if r.strip()}
+    unknown = sorted(r for r in rules if r not in RULE_TEXT and r not in RESOLVED_RULES)
+    if unknown or not rules:
+        raise ValueError(f"unknown rule {', '.join(unknown) or '(none)'}; known rules: "
+                         + ", ".join([*RULE_TEXT, *RESOLVED_RULES]))
+    return rules
+
+
+def filter_rules(findings, select: set = None, ignore: set = None):
+    """Keep findings whose rule is in `select` (if given) and not in `ignore`. A static rule id
+    also stands for its --resolve variant, so PQ002 covers PQ002R."""
+    def covered(rule, rules):
+        return rule in rules or (rule.endswith("R") and rule[:-1] in rules)
+
+    return [f for f in findings
+            if (select is None or covered(f.rule, select)) and not (ignore and covered(f.rule, ignore))]
+
+
+def rules_table() -> str:
+    """The rules, their severities and what they mean, for --list-rules."""
+    lines = [f"{rule}  {RULE_SEVERITY[rule]:<6}  {text}" for rule, text in RULE_TEXT.items()]
+    lines.append("")
+    lines.append(f"{', '.join(RESOLVED_RULES)}: the same problems as PQ001-PQ003, confirmed against the "
+                 "features Cargo resolved (--resolve).")
+    return "\n".join(lines)
+
+
 _SARIF_LEVEL = {"high": "error", "medium": "warning", "info": "note"}
 _SECURITY_SEVERITY = {"high": "8.0", "medium": "5.0", "info": "2.0"}   # GitHub code-scanning scale
 
