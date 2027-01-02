@@ -538,3 +538,81 @@ def to_markdown(findings) -> str:
         base = RULE_TEXT.get(rule.rstrip("R"), rule)
         lines += [f"<details><summary>How to fix {rule}: {base}</summary>", "", "```", fix, "```", "", "</details>"]
     return "\n".join(lines) + "\n"
+
+
+def to_text(findings) -> str:
+    """The plain report: one block per finding with its fix, then the count."""
+    blocks = []
+    for f in findings:
+        where = f"{f.manifest}:{f.line}" if f.line else f.manifest
+        blocks.append(f"[{f.severity.upper()}] {f.rule} {where}\n  {f.message}\n  fix:\n    "
+                      + f.fix.replace("\n", "\n    ") + "\n\n")
+    return "".join(blocks) + f"{len(findings)} finding(s)\n"
+
+
+_GITHUB_LEVEL = {"high": "error", "medium": "warning", "info": "notice"}
+
+
+def _gh_data(text: str) -> str:
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _gh_property(text: str) -> str:
+    return _gh_data(text).replace(":", "%3A").replace(",", "%2C")
+
+
+def to_github(findings) -> str:
+    """GitHub Actions workflow commands, one per finding: printed in a job step they become
+    annotations on the Cargo.toml line in the pull request. Findings from --resolve name a
+    package, so they are attached to the root Cargo.toml with the package in the message."""
+    lines = []
+    for f in findings:
+        on_file = f.manifest.endswith("Cargo.toml")
+        props = [f"file={_gh_property(f.manifest if on_file else 'Cargo.toml')}"]
+        if on_file and f.line:
+            props.append(f"line={f.line}")
+        props.append(f"title={_gh_property('pqaudit ' + f.rule)}")
+        message = f.message if on_file else f"{f.manifest}: {f.message}"
+        lines.append(f"::{_GITHUB_LEVEL[f.severity]} {','.join(props)}::{_gh_data(message)}")
+    return "".join(line + "\n" for line in lines)
+
+
+RULE_WHY = {
+    "PQ000": "A manifest that is unreadable or not valid TOML is skipped, so a problem in that crate "
+             "would go unnoticed. It is reported so that a broken file never looks like a clean audit.",
+    "PQ001": "Cargo features are additive. iroh's default features include `tls-ring`, and its presets "
+             "install the ring provider whenever `tls-ring` is enabled, even when `tls-aws-lc-rs` is "
+             "enabled as well. ring has no ML-KEM, so the hybrid group the crate asked for is never "
+             "offered and every handshake is classical. Nothing warns about this at build or run time.",
+    "PQ002": "rustls offers the hybrid X25519MLKEM768 group only through its aws-lc-rs provider. With "
+             "only ring enabled, transport key exchange is X25519: traffic recorded today can be "
+             "decrypted once a large quantum computer exists.",
+    "PQ003": "Without `prefer-post-quantum` rustls lists X25519 ahead of X25519MLKEM768. A client then "
+             "sends a classical key share first and most servers accept it, so the hybrid group is "
+             "available but rarely negotiated.",
+    "PQ004": "A builder that is not given a crypto provider uses the process default, which depends on "
+             "which Cargo features happen to unify across the dependency graph. Adding an unrelated "
+             "dependency can change the key exchange without any change to this crate.",
+}
+RULE_FIX = {
+    "PQ000": "Fix the file so that `cargo metadata` accepts it, then run pqaudit again.",
+    "PQ001": FIX_IROH, "PQ002": FIX_IROH, "PQ003": FIX_RUSTLS, "PQ004": FIX_PROVIDER,
+}
+
+
+def explain_rule(rule: str) -> str:
+    """What one rule means, why it matters and how to fix it, for --explain. Raises ValueError
+    for an id pqaudit does not have."""
+    rule = rule.strip().upper()
+    base = rule[:-1] if rule in RESOLVED_RULES else rule
+    if base not in RULE_TEXT:
+        raise ValueError(f"unknown rule {rule or '(none)'}; known rules: "
+                         + ", ".join([*RULE_TEXT, *RESOLVED_RULES]))
+    lines = [f"{rule} ({RULE_SEVERITY[base]}): {RULE_TEXT[base]}", ""]
+    if rule != base:
+        lines += [f"{rule} is {base} confirmed against the features Cargo resolved (--resolve): it names "
+                  "the package and version in the dependency graph rather than a manifest.", ""]
+    lines += ["why it matters:", "  " + RULE_WHY[base], "", "fix:", *("  " + line if line else "" for line in RULE_FIX[base].splitlines()), "",
+              f"accept it in place with a comment in the Cargo.toml: # pqaudit: ignore {base}"
+              if base != "PQ000" else "PQ000 cannot be switched off with an ignore comment."]
+    return "\n".join(lines)

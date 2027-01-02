@@ -1,7 +1,8 @@
-"""python -m pqaudit <cargo-root> [--resolve] [--json | --sarif | --markdown]
+"""python -m pqaudit <cargo-root> [--resolve] [--json | --sarif | --markdown | --github] [--output FILE]
                       [--fail-on high|medium|info|never] [--baseline FILE | --write-baseline FILE]
                       [--select RULES | --ignore RULES] [--exclude GLOB ...]
        python -m pqaudit --list-rules
+       python -m pqaudit --explain RULE
 
 A finding can be accepted in the Cargo.toml it points at with a comment such as
 `# pqaudit: ignore PQ002` (several ids may be listed; PQ002 also covers PQ002R)."""
@@ -9,9 +10,9 @@ import argparse
 import sys
 from pathlib import Path
 
-from .scan import (SEVERITY_ORDER, BaselineError, ResolveError, apply_baseline, baseline_json, find_manifests,
-                   filter_rules, ignored_rules, load_baseline, parse_rules, rules_table, scan_resolved,
-                   scan_static, to_json, to_markdown, to_sarif)
+from .scan import (SEVERITY_ORDER, BaselineError, ResolveError, apply_baseline, baseline_json, explain_rule,
+                   find_manifests, filter_rules, ignored_rules, load_baseline, parse_rules, rules_table,
+                   scan_resolved, scan_static, to_github, to_json, to_markdown, to_sarif, to_text)
 
 
 def _rules(text):
@@ -25,6 +26,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="pqaudit", description=__doc__)
     ap.add_argument("root", type=Path, nargs="?")
     ap.add_argument("--list-rules", action="store_true", help="print the rules and their severities, then exit")
+    ap.add_argument("--explain", metavar="RULE",
+                    help="print what one rule means, why it matters and how to fix it, then exit")
     ap.add_argument("--resolve", action="store_true",
                     help="also check features resolved by `cargo metadata` (needs cargo)")
     out = ap.add_mutually_exclusive_group()
@@ -33,6 +36,10 @@ def main(argv=None) -> int:
                      help="SARIF 2.1.0 log for GitHub code scanning (upload-sarif)")
     out.add_argument("--markdown", action="store_true",
                      help="Markdown report, e.g. for a PR comment or >> $GITHUB_STEP_SUMMARY")
+    out.add_argument("--github", action="store_true",
+                     help="GitHub Actions annotations (::error file=...,line=...::), shown on the pull request")
+    ap.add_argument("--output", type=Path, metavar="FILE",
+                    help="write the report to FILE instead of standard output")
     ap.add_argument("--fail-on", choices=["high", "medium", "info", "never"], default="high",
                     help="exit 1 if any finding has this severity or higher (default: high)")
     base = ap.add_mutually_exclusive_group()
@@ -52,6 +59,12 @@ def main(argv=None) -> int:
 
     if args.list_rules:
         print(rules_table())
+        return 0
+    if args.explain is not None:
+        try:
+            print(explain_rule(args.explain))
+        except ValueError as e:
+            ap.error(str(e))
         return 0
     if args.root is None:
         ap.error("the following arguments are required: root")
@@ -111,17 +124,24 @@ def main(argv=None) -> int:
         print(note, file=sys.stderr)
 
     if args.json:
-        print(to_json(findings))
+        report = to_json(findings) + "\n"
     elif args.sarif:
-        print(to_sarif(findings))
+        report = to_sarif(findings) + "\n"
     elif args.markdown:
-        print(to_markdown(findings), end="")
+        report = to_markdown(findings)
+    elif args.github:
+        report = to_github(findings)
     else:
-        for f in findings:
-            where = f"{f.manifest}:{f.line}" if f.line else f.manifest
-            print(f"[{f.severity.upper()}] {f.rule} {where}\n  {f.message}\n  fix:\n    "
-                  + f.fix.replace("\n", "\n    ") + "\n")
-        print(f"{len(findings)} finding(s)")
+        report = to_text(findings)
+    if args.output:
+        try:
+            args.output.write_text(report, encoding="utf-8")
+        except OSError as e:
+            print(f"error: cannot write {args.output}: {e}", file=sys.stderr)
+            return 2
+        print(f"wrote {len(findings)} finding(s) to {args.output}", file=sys.stderr)
+    else:
+        print(report, end="")
     if args.fail_on == "never":
         return 0
     threshold = SEVERITY_ORDER[args.fail_on]

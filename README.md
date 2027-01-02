@@ -92,6 +92,10 @@ annotations, and `--markdown` prints a report for a pull request comment or
 `--list-rules` prints the rules and their severities. `--select PQ001,PQ002` or
 `--ignore PQ004` restricts a run to some rules, and `--exclude vendor --exclude "examples/*"`
 skips manifests below matching directories (by name at any depth, or by path from the root).
+`--github` prints GitHub Actions annotations (`::error file=...,line=...::`), which show up on
+the pull request without a SARIF upload; `--output FILE` writes any report to a file instead of
+standard output; and `--explain PQ001` describes one rule: what it means, why it matters and
+how to fix it.
 
 ## Caveats
 
